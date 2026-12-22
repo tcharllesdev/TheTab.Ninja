@@ -61,13 +61,13 @@ TheTab.Ninja is a Chrome browser extension that transforms the new tab page into
 - Favicon fetching via Google's favicon service
 
 #### Automatic Backup System
-- Scheduled daily/weekly backup creation with Chrome alarms API
+- Daily/weekly backup, created by the new tab page when it is opened (or shown again) and one is due
 - Customizable backup retention policies (3-30 days)
 - Downloads API-based file creation with data URLs (service worker compatible)
 - Subfolder support in Downloads directory for organization
 - Manual and automatic backups use unified backup functions
 - Automatic cleanup of old backups based on retention settings
-- Cross-session backup scheduling with persistent alarms
+- The date of the last backup is stored in `autoBackup.lastBackup`, so the schedule survives browser restarts
 
 #### Zen Mode
 - Distraction-free browsing experience with minimalist interface
@@ -141,6 +141,7 @@ bookmarkManagerData = {
     lastModified: timestamp,
     deleted: false,          // Soft delete flag
     position: 0,            // Display order
+    positionModified: timestamp, // Last reorder (only set once it was reordered)
     spaces: ['Everything'],  // Array of spaces this collection belongs to
     bookmarks: []           // Array of bookmark objects
 }
@@ -165,7 +166,8 @@ bookmarkManagerData = {
     icon: "favicon-url",
     lastModified: timestamp,
     deleted: false,         // Soft delete flag
-    position: 0            // Order within collection
+    position: 0,           // Order within collection
+    positionModified: timestamp // Last reorder (only set once it was reordered)
 }
 ```
 
@@ -192,12 +194,16 @@ This is a pure client-side Chrome extension with no build process or external de
 
 #### GitHub Sync (`bm.js`)
 - `synchronizeWithGitHub()` - Main sync function with enhanced conflict resolution
+- `mergeAndPush()` - Downloads, merges and uploads; starts over if another computer synced in between
 - `mergeDatasets()` - Handles data merging between local and remote collections
+- The newest `lastModified` wins, so only change it for real edits of that item. Reordering uses `positionModified`, collapsing changes no date, and changing a bookmark does not date its collection (`getLastChange()` looks at both, for sorting)
+- Deleted items stay recorded for 180 days, so that other computers learn about the deletion
 - `mergeSpaces()` - Handles space data merging with soft-delete support
 - `fetchFromGitHub()` / `pushToGitHub()` - API communication via background script
 
 #### Drag & Drop (`bm.js`)
-- `dragStartBookmark()` / `dropBookmark()` - Bookmark movement
+- `dragStartBookmark()` / `dropBookmarkContainer()` - Bookmark movement
+- `placeItem()` - The only place that reorders collections and bookmarks; positions come from what is on screen, never from array indexes
 - `dragStartCollection()` / `dropCollection()` - Collection reordering
 - `fetchAllTabs()` - Import Chrome tabs into collections
 - Drag collections to different spaces functionality
@@ -250,11 +256,11 @@ This is a pure client-side Chrome extension with no build process or external de
 - Backup and restore capabilities with proper error handling
 
 #### Automatic Backup System (`background.js` + `bm.js`)
-- `createAutomaticBackup()` - Creates backup files using Downloads API with data URLs
-- `createManualBackup()` - Manual backup creation (uses same logic as automatic)
-- `cleanupOldBackups()` - Removes old backup files based on retention policy
-- `shouldCreateBackup()` - Determines if backup is needed based on frequency
-- Chrome alarms API for scheduled backups (daily/weekly)
+- `createBackupIfDue()` / `isBackupDue()` (`bm.js`) - Decide when to back up; only the page can read `localStorage`
+- `getExportData()` (`bm.js`) - Content of exports and backups, without the GitHub token and deleted items
+- `createBackup()` (`background.js`) - Creates backup files using Downloads API with data URLs (manual and automatic)
+- `createAutomaticBackup()` (`background.js`) - `createBackup()` followed by `cleanupOldBackups()`
+- `cleanupOldBackups()` (`background.js`) - Removes old backups from Chrome's download list based on retention policy
 - Subfolder support in Downloads directory via `customFolderName` parameter
 - Backup settings UI with folder selection and retention controls
 
@@ -264,9 +270,9 @@ The extension includes powerful search with special operators:
 - `#term` - Search collection names only
 - `%term` - Global search (collections + bookmarks)
 - `term1|term2` - OR search with pipe separator
-- `?query` - Quick Google search (opens in new tab)
+- `?query` - Quick Google search (follows the "open in new tab" setting)
 - `!query` - Quick ChatGPT search (opens ChatGPT with query)
-- Regular search filters bookmarks within collections
+- Regular search filters bookmarks within collections; words can be in any order, and case and accents make no difference
 
 ### Zen Mode Search
 - Dedicated search box in zen mode with smooth animations
@@ -280,9 +286,6 @@ Required Chrome permissions:
 - `windows` - Window management for tab grouping
 - `tabGroups` - Creating and managing tab groups
 - `downloads` - Creating backup files in Downloads directory
-- `alarms` - Scheduling automatic backups
-- `storage` - Chrome storage API for backup data sync
-- `scripting` - Executing scripts in tabs for backup data retrieval
 - Host permissions for favicon fetching and GitHub API
 
 ## Mobile Development Considerations
@@ -358,14 +361,12 @@ When modifying data structures, ensure backward compatibility in:
 ## Recent Major Updates
 
 ### Automatic Backup System (Latest)
-- Scheduled daily/weekly backup creation using Chrome alarms API
+- Daily/weekly backup creation when the new tab page is opened and one is due
 - Customizable backup retention policies (3-30 days) with automatic cleanup
 - Downloads API-based file creation with data URLs (service worker compatible)
 - Subfolder support in Downloads directory for better organization
 - Unified backup functions for both manual and automatic operations
 - Settings UI with backup location selection and "Open Folder" functionality
-- Cross-session backup scheduling with persistent alarms
-- Fallback mechanisms for data retrieval from both localStorage and chrome.storage
 
 ### Favicon Error Handling System (Latest)
 - Comprehensive URL validation and cleanup for problematic favicon URLs

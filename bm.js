@@ -34,6 +34,12 @@ let bookmarkManagerData = {
 let draggedItem = null;
 let placeholder = null;
 
+// How long deleted items stay recorded, so that other computers learn about the deletion
+const DELETED_RECORD_LIFETIME_MS = 180 * 24 * 60 * 60 * 1000;
+
+let dataLoadFailed = false; // true: the stored data could not be read and must not be overwritten
+let lastSaveFailed = false; // true: the page has changes that are not in localStorage
+
 // Function to validate and clean favicon URLs
 function getSafeIconUrl(iconUrl) {
   // Return fallback immediately if no URL provided
@@ -184,108 +190,188 @@ window.addEventListener("unhandledrejection", function (e) {
 });
 
 // Global applyFilter function for use by both search box and zen search
-function applyFilter(searchTerm) {
-  const collections = document.querySelectorAll(".collection");
-  const isCollectionSearch = searchTerm.startsWith("#");
-  const isGlobalSearch = searchTerm.startsWith("%");
+// Implements unified Cross-Space global search with breadcrumbs
+// Case and accents make no difference in a search
+function normalizeText(text) {
+  return (text || "")
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
+}
 
-  // Hantera OR-operatorn
-  let searchTerms = [];
-  if (searchTerm) {
-    const rawTerms = searchTerm.split("|");
-    searchTerms = rawTerms
-      .map((term) => term.trim().toLowerCase())
-      .filter((term) => term.length > 0);
+const WEB_SEARCHES = {
+  "?": { name: "Google", url: "https://www.google.com/search?q=" },
+  "!": { name: "ChatGPT", url: "https://chatgpt.com/?q=" },
+};
+
+// "?cats" searches the web. Returns undefined for a normal search.
+function getWebSearch(searchTerm) {
+  const target = WEB_SEARCHES[searchTerm[0]];
+  return target && { ...target, query: searchTerm.slice(1).trim() };
+}
+
+function showSearchMessage(text) {
+  const message = document.createElement("div");
+  message.className = "search-empty-state";
+  message.innerHTML = `
+    <div>
+      <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="8"/>
+        <path d="m21 21-4.3-4.3"/>
+      </svg>
+    </div>
+    <p></p>
+  `;
+  message.querySelector("p").textContent = text;
+  document.getElementById("collections").replaceChildren(message);
+}
+
+function applyFilter(searchTerm) {
+  const collectionsContainer = document.getElementById("collections");
+  if (!collectionsContainer) return;
+
+  const trimmed = (searchTerm || "").trim();
+
+  const clearSearchBtn = document.getElementById("clearSearchBtn");
+  if (clearSearchBtn) {
+    clearSearchBtn.style.display = trimmed.length > 0 ? "flex" : "none";
   }
 
-  collections.forEach((collectionElement) => {
-    const collectionId = collectionElement.dataset.collectionId;
-    const collectionData = bookmarkManagerData.collections.find(
-      (c) => c.id === collectionId,
+  // If search is empty, restore current space's normal view
+  if (!trimmed) {
+    renderCollections(true);
+    return;
+  }
+
+  const webSearch = getWebSearch(trimmed);
+  if (webSearch) {
+    showSearchMessage(
+      webSearch.query
+        ? `Press Enter to search ${webSearch.name} for "${webSearch.query}".`
+        : `Type what you want to search on ${webSearch.name}.`,
     );
-    const bookmarksContainer = collectionElement.querySelector(".bookmarks");
-    const bookmarkElements = bookmarksContainer.querySelectorAll(".bookmark");
-    let showCollection = false;
-    let hasVisibleBookmarks = false;
+    return;
+  }
 
-    if (!searchTerm) {
-      collectionElement.classList.remove("hidden");
-      bookmarkElements.forEach((b) => b.classList.remove("hidden"));
-      return;
-    }
+  const isCollectionSearch = trimmed.startsWith("#");
 
-    // Dela upp söktermer baserat på söktyp
-    if (isCollectionSearch) {
-      const collectionSearchTerms = searchTerms.map((t) => t.replace(/^#/, ""));
-      showCollection = collectionSearchTerms.some((term) =>
-        collectionData.name.toLowerCase().includes(term),
+  // "|" separates alternatives. Each one is a list of words that can be in any order.
+  const alternatives = trimmed
+    .split("|")
+    .map((term) => normalizeText(term).trim().replace(/^[#%]/, "").trim())
+    .filter((term) => term.length > 0)
+    .map((term) => term.split(/\s+/));
+
+  if (alternatives.length === 0) {
+    renderCollections(true);
+    return;
+  }
+
+  const isMatch = (text) => {
+    const normalized = normalizeText(text);
+    return alternatives.some((words) =>
+      words.every((word) => normalized.includes(word)),
+    );
+  };
+
+  const allCollections = (bookmarkManagerData.collections || []).filter(
+    (c) => !c.deleted,
+  );
+
+  let totalMatchedTabs = 0;
+  const matchedCollectionResults = [];
+
+  allCollections.forEach((collection) => {
+    const colSpaces =
+      collection.spaces &&
+      Array.isArray(collection.spaces) &&
+      collection.spaces.length > 0
+        ? collection.spaces
+        : ["Bookmarks"];
+
+    // 1. Check if collection name matches
+    const nameMatches = isMatch(collection.name);
+
+    // 2. Check if any space name matches (unless searching only collections with #)
+    const spaceMatches = !isCollectionSearch && colSpaces.some(isMatch);
+
+    // 3. Check bookmarks (unless searching only collections with #)
+    let matchedBookmarkIds = null;
+    let hasMatchingBookmarks = false;
+
+    if (!isCollectionSearch) {
+      const activeBookmarks = (collection.bookmarks || []).filter(
+        (b) => !b.deleted,
       );
-      bookmarkElements.forEach((b) =>
-        b.classList.toggle("hidden", !showCollection),
-      );
-      hasVisibleBookmarks = showCollection;
-    } else if (isGlobalSearch) {
-      const globalSearchTerms = searchTerms.map((t) => t.replace(/^%/, ""));
-      const collectionMatch = globalSearchTerms.some((term) =>
-        collectionData.name.toLowerCase().includes(term),
+      const matchedBms = activeBookmarks.filter((b) =>
+        isMatch(`${b.title || ""} ${b.url || ""} ${b.description || ""}`),
       );
 
-      bookmarkElements.forEach((bookmarkElement) => {
-        const bookmarkId = bookmarkElement.dataset.bookmarkId;
-        const bookmarkData = collectionData.bookmarks.find(
-          (b) => b.id === bookmarkId,
-        );
-        const bookmarkMatch = globalSearchTerms.some(
-          (term) =>
-            bookmarkData.title.toLowerCase().includes(term) ||
-            bookmarkData.url.toLowerCase().includes(term),
-        );
-
-        bookmarkElement.classList.toggle("hidden", !bookmarkMatch);
-        if (bookmarkMatch) hasVisibleBookmarks = true;
-      });
-
-      showCollection = collectionMatch || hasVisibleBookmarks;
-      if (collectionMatch) {
-        bookmarkElements.forEach((b) => b.classList.remove("hidden"));
-      }
-    } else {
-      bookmarkElements.forEach((bookmarkElement) => {
-        const bookmarkId = bookmarkElement.dataset.bookmarkId;
-        const bookmarkData = collectionData.bookmarks.find(
-          (b) => b.id === bookmarkId,
-        );
-        const bookmarkMatch = searchTerms.some(
-          (term) =>
-            bookmarkData.title.toLowerCase().includes(term) ||
-            bookmarkData.url.toLowerCase().includes(term),
-        );
-
-        bookmarkElement.classList.toggle("hidden", !bookmarkMatch);
-        if (bookmarkMatch) hasVisibleBookmarks = true;
-      });
-      showCollection = hasVisibleBookmarks;
-    }
-
-    // Hantera visning av collection
-    const bookmarksContainerElement =
-      collectionElement.querySelector(".bookmarks");
-    const toggleButton = collectionElement.querySelector(".toggle-collection");
-
-    if (showCollection && !collectionElement.classList.contains("is-open")) {
-      collectionElement.classList.add("is-open");
-      // bookmarksContainerElement.style.display = "flex";
-      // if (toggleButton) toggleButton.textContent = "∨";
-    } else if (!searchTerm) {
-      if (collectionData && !collectionData.isOpen) {
-        collectionElement.classList.remove("is-open");
-        // bookmarksContainerElement.style.display = "none";
-        // if (toggleButton) toggleButton.textContent = "∧";
+      if (matchedBms.length > 0) {
+        hasMatchingBookmarks = true;
+        matchedBookmarkIds = new Set(matchedBms.map((b) => b.id));
       }
     }
 
-    collectionElement.classList.toggle("hidden", !showCollection);
+    if (nameMatches || spaceMatches || hasMatchingBookmarks) {
+      // If collection name or space matched, but bookmarks didn't specifically match,
+      // matchedBookmarkIds is null (signals createCollectionElement to show all bookmarks).
+      // Otherwise, show only the matched bookmarks.
+      const activeBookmarks = (collection.bookmarks || []).filter(
+        (b) => !b.deleted,
+      );
+      const finalMatchedIds =
+        (nameMatches || spaceMatches) && !hasMatchingBookmarks
+          ? null
+          : matchedBookmarkIds;
+
+      const tabCount = finalMatchedIds
+        ? finalMatchedIds.size
+        : activeBookmarks.length;
+      totalMatchedTabs += tabCount;
+
+      matchedCollectionResults.push({
+        collection,
+        matchedBookmarkIds: finalMatchedIds,
+      });
+    }
   });
+
+  // Sort matching results: collections belonging to currentSpace first, then alphabetically
+  const currentSpace = bookmarkManagerData.currentSpace || "Bookmarks";
+  matchedCollectionResults.sort((a, b) => {
+    const aInCurrent =
+      a.collection.spaces && a.collection.spaces.includes(currentSpace);
+    const bInCurrent =
+      b.collection.spaces && b.collection.spaces.includes(currentSpace);
+    if (aInCurrent && !bInCurrent) return -1;
+    if (!aInCurrent && bInCurrent) return 1;
+    return (a.collection.name || "").localeCompare(b.collection.name || "");
+  });
+
+  // Render search results
+  collectionsContainer.innerHTML = "";
+
+  if (matchedCollectionResults.length === 0) {
+    showSearchMessage(
+      `No collections or bookmarks found matching "${trimmed}".`,
+    );
+    updateTopBarForSearch(trimmed, 0, 0);
+  } else {
+    matchedCollectionResults.forEach(({ collection, matchedBookmarkIds }) => {
+      const colEl = createCollectionElement(collection, {
+        isSearch: true,
+        matchedBookmarkIds,
+      });
+      collectionsContainer.appendChild(colEl);
+    });
+
+    updateTopBarForSearch(
+      trimmed,
+      matchedCollectionResults.length,
+      totalMatchedTabs,
+    );
+  }
 }
 
 // Global funktion för att sätta bakgrundsbild
@@ -326,9 +412,9 @@ window.setBackground = setBackground;
 
 window.addEventListener("storage", (event) => {
   if (event.key === "bookmarkManagerData") {
-    // Läs in den nya datan från localStorage
-    const newData = loadFromLocalStorage();
-    bookmarkManagerData = newData;
+    // Another tab changed something: show it here too
+    reloadFromLocalStorage();
+    renderSpaces();
     renderCollections();
   }
 });
@@ -843,7 +929,7 @@ async function fetchFromGitHub() {
       throw new Error(response.error);
     }
 
-    return response.content;
+    return response; // { content, baseCommit }
   } catch (error) {
     console.error("Error in fetchFromGitHub:", error);
     throw error;
@@ -851,15 +937,20 @@ async function fetchFromGitHub() {
 }
 
 // Funktion för att pusha till GitHub via background.js
-async function pushToGitHub(content) {
+async function pushToGitHub(content, baseCommit) {
   // Skicka data inklusive raderade bokmärken/collections (exkluderar PAT för säkerhet)
   const response = await chrome.runtime.sendMessage({
     action: "pushToGitHub",
     config: bookmarkManagerData.githubConfig,
     content: content, // ✅ Inkludera data (PAT exkluderad via sanitizeDataForSync)
+    baseCommit: baseCommit,
   });
 
-  return response.success;
+  if (!response || !response.success) {
+    const error = new Error(response?.error || "The upload was not confirmed");
+    error.conflict = Boolean(response?.conflict);
+    throw error;
+  }
 }
 
 // Funktion för att rensa data för säker synkronisering (exkludera PAT)
@@ -883,7 +974,7 @@ function sanitizeDataForSync(data) {
 let isSyncing = false;
 
 // Huvudfunktion för synkronisering
-async function synchronizeWithGitHub(retryCount = 0) {
+async function synchronizeWithGitHub() {
   if (!isGitHubConfigValid()) {
     alert("Please configure GitHub settings first");
     return;
@@ -899,93 +990,14 @@ async function synchronizeWithGitHub(retryCount = 0) {
   isSyncing = true;
 
   try {
-    // Steg 1: Hämta data från båda källor
-    const [localData, rawRemoteData] = await Promise.all([
-      loadFromLocalStorage(),
-      fetchFromGitHub().catch(async (error) => {
-        if (error.message.includes("404") && retryCount === 0) {
-          console.log("Creating initial remote file");
-          await pushToGitHub(sanitizeDataForSync(bookmarkManagerData));
-          return null;
-        }
-        throw error;
-      }),
-    ]);
+    const pushedData = await mergeAndPush();
 
-    // Steg 2: Enricha remote-data
-    const remoteData = rawRemoteData
-      ? {
-          ...rawRemoteData, // Behåll alla andra egenskaper
-          collections: (rawRemoteData.collections || []).map(enrichCollection),
-          // NY RAD: Applicera enrichSpace på fjärrdatan för spaces
-          spaces: (rawRemoteData.spaces || []).map(enrichSpace),
-        }
-      : null;
-
-    // Steg 3: Validera datastrukturer
-    if (localData && !validateDataStructure(localData)) {
-      throw new Error("Invalid local data structure");
-    }
-
-    if (remoteData && !validateDataStructure(remoteData)) {
-      throw new Error("Invalid remote data structure from GitHub");
-    }
-
-    // Steg 4: Merga collections
-    const mergedCollections = mergeDatasets(
-      localData?.collections || [],
-      remoteData?.collections || [],
-    );
-
-    // Steg 4.5: Merga spaces
-    const localSpaces = (localData?.spaces || ["Bookmarks"]).map(enrichSpace); // Bra att enricha lokal data också
-    const remoteSpaces = remoteData?.spaces || [
-      { name: "Bookmarks", deleted: false, lastModified: Date.now() },
-    ];
-    const mergedSpaces = mergeSpaces(localSpaces, remoteSpaces);
-
-    // Säkerställ att currentSpace fortfarande är giltig
-    const localCurrentSpace = localData?.currentSpace || "Bookmarks";
-    const remoteCurrentSpace = remoteData?.currentSpace || "Bookmarks";
-    let mergedCurrentSpace = localCurrentSpace;
-
-    // Om lokalt currentSpace inte finns i merged spaces, använd remote eller fallback
-    const spaceNames = mergedSpaces
-      .filter((space) => !space.deleted)
-      .map((space) => space.name);
-    if (!spaceNames.includes(localCurrentSpace)) {
-      if (spaceNames.includes(remoteCurrentSpace)) {
-        mergedCurrentSpace = remoteCurrentSpace;
-      } else {
-        mergedCurrentSpace = "Bookmarks";
-      }
-    }
-
-    // Steg 5: Uppdatera lokalt tillstånd
-    const newData = {
-      ...bookmarkManagerData,
-      collections: mergedCollections,
-      spaces: mergedSpaces,
-      currentSpace: mergedCurrentSpace,
-      lastSynced: Date.now(),
-    };
-
-    // Steg 6: Pusha mergad data till GitHub (inkl. raderade, exkl. PAT)
-    await pushToGitHub(
-      sanitizeDataForSync({
-        ...newData,
-        collections: newData.collections.map((collection) => ({
-          ...collection,
-          bookmarks: collection.bookmarks,
-        })),
-      }),
-    );
-
-    // Steg 7: Uppdatera UI och lagring
-    bookmarkManagerData = newData;
+    // Merge once more instead of overwriting: anything saved during the upload is kept
+    bookmarkManagerData = mergeWithRemote(pushedData);
+    const isSaved = saveToLocalStorage();
     renderCollections();
     renderSpaces(); // Uppdatera spaces-listan efter sync
-    saveToLocalStorage();
+    if (!isSaved) return;
 
     // Show success popup
     const successPopup = document.getElementById("syncSuccessPopup");
@@ -1001,132 +1013,137 @@ async function synchronizeWithGitHub(retryCount = 0) {
   } catch (error) {
     console.error("Sync error:", error);
     alert(`Sync failed: ${error.message}`);
-    if (retryCount < 2) {
-      console.log(`Retrying sync (attempt ${retryCount + 1})`);
-      await synchronizeWithGitHub(retryCount + 1);
-    }
   } finally {
     isSyncing = false;
     if (syncBtn) syncBtn.classList.remove("syncing");
   }
 }
 
-// Hjälpfunktioner för merge-logik
-function mergeDatasets(localCollections, remoteCollections) {
-  const allCollections = [...localCollections, ...remoteCollections];
-  const collectionMap = new Map();
-  const globalBookmarks = new Map();
+// Downloads, merges and uploads. Starts over when another computer synced in between.
+async function mergeAndPush(attempt = 1) {
+  const { content, baseCommit } = await fetchFromGitHub();
+  const remoteData = {
+    ...content,
+    collections: (content?.collections || []).map(enrichCollection),
+    spaces: content?.spaces || [],
+  };
+  renameEverythingSpace(remoteData);
 
-  // Bygg en global index av alla bokmärken
+  const mergedData = mergeWithRemote(remoteData);
+  try {
+    await pushToGitHub(sanitizeDataForSync(mergedData), baseCommit);
+    return mergedData;
+  } catch (error) {
+    if (!error.conflict || attempt === 3) throw error;
+    return mergeAndPush(attempt + 1);
+  }
+}
+
+// Combines a remote copy with the local data as it is right now, not as it was when the sync began
+function mergeWithRemote(remoteData) {
+  if (!lastSaveFailed) reloadFromLocalStorage();
+  if (dataLoadFailed) {
+    throw new Error("the bookmarks saved on this computer could not be read");
+  }
+
+  const mergedData = {
+    ...bookmarkManagerData,
+    collections: mergeDatasets(
+      bookmarkManagerData.collections,
+      remoteData.collections,
+    ),
+    spaces: mergeSpaces(bookmarkManagerData.spaces, remoteData.spaces),
+    lastSynced: Date.now(),
+  };
+  activateMissingSpaces(mergedData);
+
+  const activeSpaces = getActiveSpaceNames(mergedData.spaces);
+  if (!activeSpaces.includes(mergedData.currentSpace)) {
+    mergedData.currentSpace = activeSpaces.includes(remoteData.currentSpace)
+      ? remoteData.currentSpace
+      : activeSpaces[0];
+  }
+  return mergedData;
+}
+
+// Newest edit wins. The order has a date of its own, so reordering on one computer
+// never undoes a rename or a deletion made on another.
+function mergeVersions(local, remote) {
+  const newest = remote.lastModified > local.lastModified ? remote : local;
+  const localOrderDate = local.positionModified || 0;
+  const remoteOrderDate = remote.positionModified || 0;
+  if (localOrderDate === remoteOrderDate) return newest;
+
+  const { position, positionModified } =
+    remoteOrderDate > localOrderDate ? remote : local;
+  return { ...newest, position, positionModified };
+}
+
+function mergeDatasets(localCollections, remoteCollections) {
+  // Local first, so that it wins when both sides have the same date
+  const allCollections = [...localCollections, ...remoteCollections];
+
+  const bookmarks = new Map();
   allCollections.forEach((collection) => {
     collection.bookmarks.forEach((bookmark) => {
-      const existing = globalBookmarks.get(bookmark.id);
-      if (!existing || existing.lastModified < bookmark.lastModified) {
-        globalBookmarks.set(bookmark.id, {
-          ...bookmark,
-          parentCollection: collection.id,
-        });
-      }
+      const version = { ...bookmark, parentCollection: collection.id };
+      const known = bookmarks.get(bookmark.id);
+      bookmarks.set(
+        bookmark.id,
+        known ? mergeVersions(known, version) : version,
+      );
     });
   });
 
-  // Bygg upp collections baserat på senaste versionen
-  for (const collection of allCollections) {
-    const existing = collectionMap.get(collection.id) || {
-      ...collection,
-      bookmarks: [],
-      lastModified: 0,
-    };
+  // Deleting a collection does not count if something was saved in it afterwards on another
+  // computer: that deletion is left out and the other version stays.
+  const activeIds = new Set(
+    allCollections.filter((c) => !c.deleted).map((c) => c.id),
+  );
+  const lastSaves = new Map();
+  bookmarks.forEach(({ deleted, lastModified, parentCollection: id }) => {
+    if (!deleted) {
+      lastSaves.set(id, Math.max(lastSaves.get(id) || 0, lastModified));
+    }
+  });
+  const isOutdatedDeletion = ({ id, deleted, lastModified }) =>
+    deleted && activeIds.has(id) && lastSaves.get(id) > lastModified;
 
-    // Uppdatera collection metadata - använd senaste versionen baserat på lastModified
-    const shouldUseIncoming = collection.lastModified > existing.lastModified;
-    collectionMap.set(collection.id, {
-      ...existing,
-      ...(shouldUseIncoming ? collection : {}),
-      name: shouldUseIncoming ? collection.name : existing.name,
-      spaces: shouldUseIncoming ? collection.spaces : existing.spaces,
-      isOpen: shouldUseIncoming ? collection.isOpen : existing.isOpen,
-      position: shouldUseIncoming ? collection.position : existing.position,
-      deleted: shouldUseIncoming ? collection.deleted : existing.deleted,
-      lastModified: Math.max(existing.lastModified, collection.lastModified),
-      bookmarks: [], // Töm temporärt
+  const collections = new Map();
+  allCollections
+    .filter((collection) => !isOutdatedDeletion(collection))
+    .forEach((collection) => {
+      const known = collections.get(collection.id);
+      collections.set(collection.id, {
+        ...(known ? mergeVersions(known, collection) : collection),
+        isOpen: (known || collection).isOpen, // each computer keeps its own view
+        bookmarks: [],
+      });
     });
-  }
 
-  // Lägg till bokmärken i rätt collection
-  globalBookmarks.forEach((bookmark, id) => {
-    const collection = collectionMap.get(bookmark.parentCollection);
-    if (collection) {
+  // Deleted items stay recorded (and hidden) for a while. Without the record, the next
+  // computer to sync would bring them back.
+  const oldestRecord = Date.now() - DELETED_RECORD_LIFETIME_MS;
+  const isExpired = (item) => item.deleted && item.lastModified < oldestRecord;
+  bookmarks.forEach((bookmark) => {
+    const collection = collections.get(bookmark.parentCollection);
+    if (!isExpired(bookmark) && !isExpired(collection)) {
       collection.bookmarks.push(bookmark);
     }
   });
 
-  // Sortera och returnera
-  return Array.from(collectionMap.values()).map((collection) => ({
-    ...collection,
-    bookmarks: collection.bookmarks
-      .filter((b) => !b.deleted)
-      .sort((a, b) => a.position - b.position),
-  }));
-}
-
-function mergeBookmarks(localBookmarks, remoteBookmarks) {
-  const bookmarkMap = new Map();
-
-  // Först lägg till alla lokala bokmärken
-  for (const bookmark of localBookmarks) {
-    const existing = bookmarkMap.get(bookmark.id);
-    if (!existing || existing.lastModified < bookmark.lastModified) {
-      bookmarkMap.set(bookmark.id, bookmark);
-    }
-  }
-
-  // Sedan merga med remote bokmärken
-  for (const bookmark of remoteBookmarks) {
-    const existing = bookmarkMap.get(bookmark.id);
-    if (!existing) {
-      bookmarkMap.set(bookmark.id, bookmark);
-    } else {
-      const merged = mergeBookmarkVersions(existing, bookmark);
-      bookmarkMap.set(merged.id, merged);
-    }
-  }
-
-  return Array.from(bookmarkMap.values());
-}
-
-function mergeBookmarkVersions(local, remote) {
-  // 1. Om någon version är raderad, använd senaste raderingen
-  if (local.deleted || remote.deleted) {
-    const latest = local.lastModified > remote.lastModified ? local : remote;
-    return { ...latest, deleted: true };
-  }
-
-  // 2. Annars, använd senaste icke-raderade versionen
-  return local.lastModified > remote.lastModified ? local : remote;
+  // The deleted ones go last, so that the others keep their on-screen index
+  collections.forEach((collection) =>
+    collection.bookmarks.sort(
+      (a, b) => a.deleted - b.deleted || (a.position || 0) - (b.position || 0),
+    ),
+  );
+  return Array.from(collections.values());
 }
 
 function mergeSpaces(localSpaces, remoteSpaces) {
-  // Normalize spaces to object format if they're still strings (migration)
-  const normalizeSpaces = (spaces) => {
-    if (!Array.isArray(spaces)) return [];
-    return spaces.map((space) => {
-      if (typeof space === "string") {
-        return {
-          name: space,
-          deleted: false,
-          lastModified: Date.now(),
-        };
-      }
-      return space;
-    });
-  };
-
-  const normalizedLocal = normalizeSpaces(localSpaces);
-  const normalizedRemote = normalizeSpaces(remoteSpaces);
-
   // Merge spaces like collections - using the same logic as mergeDatasets
-  const allSpaces = [...normalizedLocal, ...normalizedRemote];
+  const allSpaces = [...localSpaces, ...remoteSpaces].map(enrichSpace);
   const spaceMap = new Map();
 
   // Build up spaces based on latest version
@@ -1166,19 +1183,6 @@ function mergeSpaces(localSpaces, remoteSpaces) {
   }
 
   return mergedSpaces;
-}
-
-function validateDataStructure(data) {
-  if (!data || data === null) return true;
-  if (data.collections && !Array.isArray(data.collections)) return false;
-
-  return data.collections.every((c) => {
-    // Generera ID om det saknas
-    if (typeof c.id !== "string") c.id = generateUUID();
-    // Säkerställ att bookmarks är en array
-    if (!Array.isArray(c.bookmarks)) c.bookmarks = [];
-    return true;
-  });
 }
 
 function mergeProperty(current, incoming) {
@@ -1235,8 +1239,6 @@ function generateUniqueCollectionName(baseName) {
 
 // Funktion för att skapa en ny Collection från Tab Group
 function createCollectionFromTabGroup(tabGroupData) {
-  const selfUrl = chrome.runtime.getURL("bm.html");
-
   // Säkerställ att vi har valid data
   if (!tabGroupData) {
     throw new Error("No tab group data provided");
@@ -1255,28 +1257,19 @@ function createCollectionFromTabGroup(tabGroupData) {
   }
   const collectionName = generateUniqueCollectionName(baseName);
 
-  // Skapa nya bokmärken från tabbar
-  const bookmarks = [];
-  if (tabGroupData.tabs && Array.isArray(tabGroupData.tabs)) {
-    let position = 0;
-    tabGroupData.tabs.forEach((tab) => {
-      // Hoppa över vår egen sida och ogiltiga URLs
-      if (tab.url === selfUrl || !tab.url || tab.url.startsWith("chrome://"))
-        return;
+  const tabsToSave = (tabGroupData.tabs || []).filter(isSavableTab);
 
-      const newBookmark = {
-        id: generateUUID(),
-        title: tab.title || "Untitled",
-        url: tab.url,
-        description: "",
-        icon: tab.favIconUrl || "default-icon.png",
-        lastModified: Date.now(),
-        deleted: false,
-        position: position++,
-      };
-      bookmarks.push(newBookmark);
-    });
-  }
+  // Skapa nya bokmärken från tabbar
+  const bookmarks = tabsToSave.map((tab, position) => ({
+    id: generateUUID(),
+    title: tab.title || "Untitled",
+    url: tab.url,
+    description: "",
+    icon: tab.favIconUrl || "default-icon.png",
+    lastModified: Date.now(),
+    deleted: false,
+    position: position,
+  }));
 
   // Kontrollera att vi faktiskt har några bokmärken att lägga till
   if (bookmarks.length === 0) {
@@ -1284,6 +1277,7 @@ function createCollectionFromTabGroup(tabGroupData) {
   }
 
   // Skapa ny Collection
+  const currentSpace = bookmarkManagerData.currentSpace || "Bookmarks";
   const newCollection = {
     id: generateUUID(),
     name: collectionName,
@@ -1292,34 +1286,44 @@ function createCollectionFromTabGroup(tabGroupData) {
     deleted: false,
     position: bookmarkManagerData.collections.length,
     bookmarks: bookmarks,
+    spaces: [currentSpace],
   };
 
   // Lägg till i collections array
   bookmarkManagerData.collections.push(newCollection);
 
-  // Stäng tabbar om inställningen är aktiv
-  if (bookmarkManagerData.closeWhenSaveTab && tabGroupData.tabs) {
-    tabGroupData.tabs.forEach((tab) => {
-      if (
-        (tab.tabId || tab.id) &&
-        tab.url !== selfUrl &&
-        tab.url &&
-        !tab.url.startsWith("chrome://")
-      ) {
-        try {
-          chrome.tabs.remove(tab.tabId || tab.id);
-        } catch (error) {
-          console.warn("Could not close tab:", error);
-        }
-      }
-    });
-  }
+  saveAndCloseTabs(tabsToSave);
 
   return newCollection;
 }
 
+// Saves first and only then closes the tabs. If the save fails, they stay open.
+function saveAndCloseTabs(tabs) {
+  if (!saveToLocalStorage() || !bookmarkManagerData.closeWhenSaveTab) return;
+
+  tabs.forEach((tab) => {
+    const tabId = tab.tabId || tab.id;
+    if (tabId) chrome.tabs.remove(tabId);
+  });
+}
+
+// What goes into exports and backups: no GitHub token and nothing that was deleted
+function getExportData() {
+  const isActive = (item) => !item.deleted;
+  return {
+    ...sanitizeDataForSync(bookmarkManagerData),
+    collections: bookmarkManagerData.collections
+      .filter(isActive)
+      .map((collection) => ({
+        ...collection,
+        bookmarks: collection.bookmarks.filter(isActive),
+      })),
+    spaces: bookmarkManagerData.spaces.filter(isActive),
+  };
+}
+
 function exportBookmarks() {
-  const dataStr = JSON.stringify(bookmarkManagerData, null, 2);
+  const dataStr = JSON.stringify(getExportData(), null, 2);
   const dataBlob = new Blob([dataStr], { type: "application/json" });
   const url = URL.createObjectURL(dataBlob);
   const link = document.createElement("a");
@@ -1331,19 +1335,70 @@ function exportBookmarks() {
   URL.revokeObjectURL(url);
 }
 
+// Swaps every collection for the given ones and keeps the result valid for the next sync:
+// what leaves is recorded as deleted, and what replaces a local version counts as edited now.
+function replaceAllCollections(newCollections) {
+  const now = Date.now();
+  const current = bookmarkManagerData.collections;
+  const currentIds = new Set(
+    current.flatMap((c) => [c.id, ...c.bookmarks.map((b) => b.id)]),
+  );
+  const newBookmarkIds = new Set(
+    newCollections.flatMap((c) => c.bookmarks.map((b) => b.id)),
+  );
+  const dateChange = (item) =>
+    currentIds.has(item.id)
+      ? { ...item, lastModified: now, positionModified: now }
+      : item;
+
+  const result = new Map();
+  newCollections.forEach((collection) => {
+    result.set(collection.id, {
+      ...dateChange(collection),
+      bookmarks: collection.bookmarks.map(dateChange),
+    });
+  });
+  current.forEach((old) => {
+    const replacement = result.get(old.id);
+    if (!replacement) {
+      result.set(old.id, {
+        ...old,
+        bookmarks: [],
+        deleted: true,
+        lastModified: now,
+      });
+      return;
+    }
+    old.bookmarks
+      .filter((bookmark) => !newBookmarkIds.has(bookmark.id))
+      .forEach((bookmark) => {
+        replacement.bookmarks.push({
+          ...bookmark,
+          deleted: true,
+          lastModified: now,
+        });
+      });
+  });
+
+  bookmarkManagerData.collections = Array.from(result.values());
+  dataLoadFailed = false; // The user chose to replace what is stored
+}
+
 function deleteAllCollections() {
-  if (
-    confirm(
-      "Are you sure you want to reset ALL collections to default? This cannot be undone.",
-    )
-  ) {
-    // Ersätt med standardcollection
-    const defaultCollection = enrichCollection(createDefaultCollection());
-    bookmarkManagerData.collections = [defaultCollection];
-    saveToLocalStorage();
-    renderCollections();
-    alert("All collections have been reset to default.");
-  }
+  showDeleteConfirmation(
+    "Delete All Collections",
+    "Are you sure you want to reset ALL collections to default?",
+    "All existing collections and bookmarks will be permanently replaced.",
+    () => {
+      const defaultCollection = enrichCollection({
+        ...createDefaultCollection(),
+        spaces: [bookmarkManagerData.currentSpace || "Bookmarks"],
+      });
+      replaceAllCollections([defaultCollection]);
+      saveToLocalStorage();
+      renderCollections();
+    },
+  );
 }
 
 function importBookmarksFromFile(file) {
@@ -1358,16 +1413,39 @@ function importBookmarksFromFile(file) {
       }
 
       // Berika importerade data
-      const enrichedCollections =
-        importedData.collections.map(enrichCollection);
+      renameEverythingSpace(importedData);
+      const importedCollections = importedData.collections
+        .filter((collection) => !collection.deleted)
+        .map(enrichCollection)
+        .map((collection) => ({
+          ...collection,
+          bookmarks: collection.bookmarks.filter((b) => !b.deleted),
+        }));
+      if (importedCollections.length === 0) {
+        throw new Error("This file has no collections");
+      }
 
-      // Ersätt befintliga collections med de importerade
-      bookmarkManagerData.collections = enrichedCollections;
+      const countCollections = (count) =>
+        `${count} ${count === 1 ? "collection" : "collections"}`;
+      const currentCount = bookmarkManagerData.collections.filter(
+        (c) => !c.deleted,
+      ).length;
 
-      // Uppdatera UI och spara till localStorage
-      renderCollections();
-      saveToLocalStorage();
-      alert("Bookmarks imported successfully!");
+      showDeleteConfirmation(
+        "Import Collections",
+        `Replace your current ${countCollections(currentCount)} with the ${countCollections(importedCollections.length)} from this file?`,
+        "Everything you have now will be removed. Create a backup first if you want to keep it.",
+        () => {
+          replaceAllCollections(importedCollections);
+          importSpaces(importedData, importedCollections);
+          const isSaved = saveToLocalStorage();
+          renderSpaces();
+          renderCollections();
+          if (isSaved) alert("Bookmarks imported successfully!");
+        },
+        null,
+        "Replace",
+      );
     } catch (error) {
       console.error("Error importing bookmarks:", error);
       alert(`Error importing bookmarks: ${error.message}`);
@@ -1378,6 +1456,20 @@ function importBookmarksFromFile(file) {
     alert("Error reading file. Please try again.");
   };
   reader.readAsText(file);
+}
+
+function importSpaces(importedData, importedCollections) {
+  getActiveSpaceNames((importedData.spaces || []).map(enrichSpace)).forEach(
+    (name) => activateSpace(bookmarkManagerData.spaces, name),
+  );
+  activateMissingSpaces(bookmarkManagerData);
+
+  // Show a space that has something from the file
+  const activeSpaces = getActiveSpaceNames(bookmarkManagerData.spaces);
+  bookmarkManagerData.currentSpace = [
+    importedData.currentSpace,
+    ...importedCollections[0].spaces,
+  ].find((name) => activeSpaces.includes(name));
 }
 
 async function importTobyBookmarks() {
@@ -1442,6 +1534,7 @@ async function importTobyBookmarks() {
               name: list.title,
               isOpen: true, // Du kan bestämma defaultvärde här
               bookmarks: [],
+              spaces: [bookmarkManagerData.currentSpace || "Bookmarks"],
             });
 
             if (Array.isArray(list.cards)) {
@@ -1483,8 +1576,7 @@ async function importTobyBookmarks() {
           ];
 
           renderCollections();
-          saveToLocalStorage();
-          alert("Bookmarks imported successfully!");
+          if (saveToLocalStorage()) alert("Bookmarks imported successfully!");
         } else if (listsToImport.length > 0) {
           // Om det fanns listor men inga blev giltiga samlingar
           alert(
@@ -1507,16 +1599,78 @@ async function importTobyBookmarks() {
 }
 
 // Uppdaterad funktion för att spara till localStorage
+// Returns false when the data was not saved
 function saveToLocalStorage() {
+  if (dataLoadFailed) return false;
+
   try {
     localStorage.setItem(
       "bookmarkManagerData",
       JSON.stringify(bookmarkManagerData),
     );
+    lastSaveFailed = false;
     console.log("Saved data to localStorage");
+    return true;
   } catch (error) {
     console.error("Error saving to local storage:", error);
+    lastSaveFailed = true;
+    warnStorageFull();
+    return false;
   }
+}
+
+// One action can save more than once. The timer groups those into a single warning.
+let isStorageWarningOpen = false;
+function warnStorageFull() {
+  if (isStorageWarningOpen) return;
+  isStorageWarningOpen = true;
+  setTimeout(() => (isStorageWarningOpen = false), 0);
+  alert(
+    "Your last change was NOT saved: the browser storage is full.\n\n" +
+      "Export your collections now (Settings > Data & Backup) to keep a copy, " +
+      "then remove custom background images (Settings > Appearance) to free up space.",
+  );
+}
+
+// Automatic backup. It runs here because only the page can read localStorage,
+// so the file always has the current data.
+async function createBackupIfDue() {
+  if (dataLoadFailed || !isBackupDue(bookmarkManagerData.autoBackup)) return;
+
+  // A tab that was asleep can be behind the others. Read the stored data again, or saving
+  // the backup date below would bring the old bookmarks back.
+  if (!lastSaveFailed) reloadFromLocalStorage();
+  const previousBackup = bookmarkManagerData.autoBackup.lastBackup;
+  if (!isBackupDue(bookmarkManagerData.autoBackup)) return;
+
+  // Marked before the file is created, so that another open tab does not create a second one
+  bookmarkManagerData.autoBackup.lastBackup = new Date().toISOString();
+  saveToLocalStorage();
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      action: "createAutomaticBackup",
+      data: getExportData(),
+    });
+    if (!response?.success) {
+      throw new Error(response?.error || "The backup was not confirmed");
+    }
+  } catch (error) {
+    console.error("Automatic backup failed, trying again later:", error);
+    bookmarkManagerData.autoBackup.lastBackup = previousBackup;
+    saveToLocalStorage();
+  }
+}
+
+function isBackupDue({ frequency, lastBackup }) {
+  if (frequency !== "daily" && frequency !== "weekly") return false;
+  if (!lastBackup) return true;
+
+  const now = new Date();
+  const last = new Date(lastBackup);
+  return frequency === "daily"
+    ? now.toDateString() !== last.toDateString()
+    : now - last >= 7 * 24 * 60 * 60 * 1000;
 }
 
 // First Sync Success Notification Functions
@@ -1568,6 +1722,7 @@ function hideFirstSyncNotification() {
 
 // Uppdaterad funktion för att ladda från localStorage
 function loadFromLocalStorage() {
+  let isDataReady = false;
   try {
     const data = localStorage.getItem("bookmarkManagerData");
     let parsedData = null;
@@ -1586,7 +1741,7 @@ function loadFromLocalStorage() {
       const existingPat = bookmarkManagerData.githubConfig?.pat;
 
       // Hantera den nya datastrukturen
-      bookmarkManagerData = {
+      const loadedData = {
         ...bookmarkManagerData, // Behåll standardvärden
         ...parsedData, // Överskrid med sparade värden
         githubConfig: {
@@ -1596,64 +1751,25 @@ function loadFromLocalStorage() {
         },
       };
 
-      // MIGRATION: Rename "Everything" to "Bookmarks"
-      if (bookmarkManagerData.spaces) {
-        bookmarkManagerData.spaces.forEach((space, index) => {
-          if (typeof space === "string" && space === "Everything") {
-            bookmarkManagerData.spaces[index] = "Bookmarks";
-          } else if (typeof space === "object" && space.name === "Everything") {
-            space.name = "Bookmarks";
-          }
-        });
-
-        // Deduplicate spaces by name
-        let seenSpaceNames = new Set();
-        bookmarkManagerData.spaces = bookmarkManagerData.spaces.filter(
-          (space) => {
-            let spaceName = typeof space === "string" ? space : space.name;
-            if (seenSpaceNames.has(spaceName)) {
-              return false;
-            }
-            seenSpaceNames.add(spaceName);
-            return true;
-          },
-        );
-      }
-      if (bookmarkManagerData.currentSpace === "Everything") {
-        bookmarkManagerData.currentSpace = "Bookmarks";
-      }
-      if (bookmarkManagerData.collections) {
-        bookmarkManagerData.collections.forEach((collection) => {
-          if (collection.spaces && Array.isArray(collection.spaces)) {
-            const idx = collection.spaces.indexOf("Everything");
-            if (idx !== -1) {
-              collection.spaces[idx] = "Bookmarks";
-            }
-
-            // If collection is in Bookmarks AND other spaces, remove it from Bookmarks
-            if (collection.spaces.length > 1) {
-              const bookmarksIdx = collection.spaces.indexOf("Bookmarks");
-              if (bookmarksIdx !== -1) {
-                collection.spaces.splice(bookmarksIdx, 1);
-              }
-            }
-          }
-        });
-      }
+      renameEverythingSpace(loadedData);
 
       // Säkerställ att leftPaneOpen och rightPaneOpen har värden
-      bookmarkManagerData.leftPaneOpen =
+      loadedData.leftPaneOpen =
         parsedData.leftPaneOpen !== undefined ? parsedData.leftPaneOpen : true;
-      bookmarkManagerData.rightPaneOpen =
+      loadedData.rightPaneOpen =
         parsedData.rightPaneOpen !== undefined
           ? parsedData.rightPaneOpen
           : true;
+      bookmarkManagerData = loadedData;
     } else {
       // Lägg till standardcollection vid första start
       const defaultCollection = enrichCollection(createDefaultCollection());
       bookmarkManagerData.collections.push(defaultCollection);
+      bookmarkManagerData.autoBackup.lastBackup = new Date().toISOString(); // Nothing to back up yet
       saveToLocalStorage();
     }
+    isDataReady = true;
+    dataLoadFailed = false;
 
     document.getElementById("openInNewTab").checked =
       bookmarkManagerData.openInNewTab;
@@ -1671,25 +1787,71 @@ function loadFromLocalStorage() {
 
     applyPaneStates();
     console.log("Loaded data from localStorage");
-    return parsedData || bookmarkManagerData;
   } catch (error) {
     console.error("Error loading from local storage:", error);
-    // Vid fel, använd standardvärden
-    bookmarkManagerData = {
-      collections: [],
-      openInNewTab: false,
-      chromeWindowStates: {},
-      darkMode: false,
-      leftPaneOpen: true,
-      rightPaneOpen: true,
-      githubConfig: {
-        username: "",
-        repo: "",
-        pat: "",
-        filepath: "bookmarks.json",
-      },
-    };
-    return bookmarkManagerData;
+    // The stored copy is still there. Saving now would replace it with an empty list.
+    if (!isDataReady && !dataLoadFailed) {
+      dataLoadFailed = true;
+      alert(
+        "Your saved bookmarks could not be read. They are still stored and were not changed, " +
+          "but this page will not save anything.\n\n" +
+          "To recover them, import a backup file in Settings > Data & Backup.",
+      );
+    }
+  }
+}
+
+// Takes over what another tab saved. Each tab stays in the space it is showing.
+function reloadFromLocalStorage() {
+  const { currentSpace } = bookmarkManagerData;
+  loadFromLocalStorage();
+  if (getActiveSpaceNames(bookmarkManagerData.spaces).includes(currentSpace)) {
+    bookmarkManagerData.currentSpace = currentSpace;
+  }
+}
+
+// MIGRATION: Rename "Everything" (older versions and files) to "Bookmarks"
+function renameEverythingSpace(data) {
+  if (data.spaces) {
+    data.spaces.forEach((space, index) => {
+      if (typeof space === "string" && space === "Everything") {
+        data.spaces[index] = "Bookmarks";
+      } else if (typeof space === "object" && space.name === "Everything") {
+        space.name = "Bookmarks";
+      }
+    });
+
+    // Deduplicate spaces by name
+    let seenSpaceNames = new Set();
+    data.spaces = data.spaces.filter((space) => {
+      let spaceName = typeof space === "string" ? space : space.name;
+      if (seenSpaceNames.has(spaceName)) {
+        return false;
+      }
+      seenSpaceNames.add(spaceName);
+      return true;
+    });
+  }
+  if (data.currentSpace === "Everything") {
+    data.currentSpace = "Bookmarks";
+  }
+  if (data.collections) {
+    data.collections.forEach((collection) => {
+      if (collection.spaces && Array.isArray(collection.spaces)) {
+        const idx = collection.spaces.indexOf("Everything");
+        if (idx !== -1) {
+          collection.spaces[idx] = "Bookmarks";
+        }
+
+        // If collection is in Bookmarks AND other spaces, remove it from Bookmarks
+        if (collection.spaces.length > 1) {
+          const bookmarksIdx = collection.spaces.indexOf("Bookmarks");
+          if (bookmarksIdx !== -1) {
+            collection.spaces.splice(bookmarksIdx, 1);
+          }
+        }
+      }
+    });
   }
 }
 
@@ -1699,6 +1861,16 @@ const svgOutbox = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 309.197 
 
 // Uppdaterad renderCollections funktion
 // Function to get sort comparator based on current sort order
+// Changing a bookmark does not change the date of its collection. Otherwise saving a link here
+// would count as a newer edit and undo a rename made on another computer.
+function getLastChange(collection) {
+  return Math.max(
+    ...[collection, ...collection.bookmarks].map(
+      (item) => Number(item.lastModified) || 0,
+    ),
+  );
+}
+
 function getSortComparator() {
   const sortOrder = bookmarkManagerData.collectionSortOrder || "userdefined";
 
@@ -1708,237 +1880,378 @@ function getSortComparator() {
     case "name-za":
       return (a, b) => b.name.localeCompare(a.name);
     case "modified-new":
-      return (a, b) => {
-        const aTime = Number(a.lastModified) || 0;
-        const bTime = Number(b.lastModified) || 0;
-        return bTime - aTime; // newest first (higher timestamp first)
-      };
+      return (a, b) => getLastChange(b) - getLastChange(a); // newest first (higher timestamp first)
     case "modified-old":
-      return (a, b) => {
-        const aTime = Number(a.lastModified) || 0;
-        const bTime = Number(b.lastModified) || 0;
-        return aTime - bTime; // oldest first (lower timestamp first)
-      };
+      return (a, b) => getLastChange(a) - getLastChange(b); // oldest first (lower timestamp first)
     case "userdefined":
     default:
       return (a, b) => (a.position || 0) - (b.position || 0);
   }
 }
 
-function renderCollections() {
+function updateTopBarInfo(currentSpace, collectionsInSpace) {
+  const spaceTitleEl = document.getElementById("currentSpaceTitle");
+  const collectionsCountEl = document.getElementById(
+    "currentSpaceCollectionsCount",
+  );
+  const tabsCountEl = document.getElementById("currentSpaceTabsCount");
+
+  if (spaceTitleEl) {
+    spaceTitleEl.textContent = currentSpace;
+  }
+
+  const collectionsCount = collectionsInSpace.length;
+  if (collectionsCountEl) {
+    collectionsCountEl.textContent = `${collectionsCount} ${
+      collectionsCount === 1 ? "Collection" : "Collections"
+    }`;
+  }
+
+  const totalTabs = collectionsInSpace.reduce((sum, collection) => {
+    const activeBookmarks = Array.isArray(collection.bookmarks)
+      ? collection.bookmarks.filter((b) => !b.deleted).length
+      : 0;
+    return sum + activeBookmarks;
+  }, 0);
+
+  if (tabsCountEl) {
+    tabsCountEl.textContent = `${totalTabs} ${
+      totalTabs === 1 ? "tab" : "tabs"
+    }`;
+  }
+}
+
+function updateTopBarForSearch(query, collectionsCount, tabsCount) {
+  const spaceTitleEl = document.getElementById("currentSpaceTitle");
+  const collectionsCountEl = document.getElementById(
+    "currentSpaceCollectionsCount",
+  );
+  const tabsCountEl = document.getElementById("currentSpaceTabsCount");
+
+  if (spaceTitleEl) {
+    spaceTitleEl.textContent = `Search: "${query}"`;
+  }
+  if (collectionsCountEl) {
+    collectionsCountEl.textContent = `${collectionsCount} ${
+      collectionsCount === 1 ? "Collection" : "Collections"
+    }`;
+  }
+  if (tabsCountEl) {
+    tabsCountEl.textContent = `${tabsCount} ${
+      tabsCount === 1 ? "tab" : "tabs"
+    }`;
+  }
+}
+
+// The collections of the current space, in the order they are shown
+function getVisibleCollections() {
+  return bookmarkManagerData.collections
+    .filter(
+      (c) => !c.deleted && c.spaces?.includes(bookmarkManagerData.currentSpace),
+    )
+    .sort(getSortComparator());
+}
+
+function renderCollections(forceNormal = false) {
+  const searchBox = document.getElementById("searchBox");
+  const activeSearch = searchBox ? searchBox.value.trim() : "";
+  if (!forceNormal && activeSearch) {
+    applyFilter(activeSearch);
+    return;
+  }
+
   const collectionsContainer = document.getElementById("collections");
+  if (!collectionsContainer) return;
   collectionsContainer.innerHTML = "";
 
   const currentSpace = bookmarkManagerData.currentSpace || "Bookmarks";
 
-  const sortedCollections = bookmarkManagerData.collections
-    .filter((c) => !c.deleted)
-    .filter((c) => {
-      // Visa bara collections som tillhör det valda spacet
-      return (
-        c.spaces && Array.isArray(c.spaces) && c.spaces.includes(currentSpace)
-      );
-    })
-    .sort(getSortComparator());
+  const sortedCollections = getVisibleCollections();
+
+  updateTopBarInfo(currentSpace, sortedCollections);
 
   sortedCollections.forEach((collection) => {
-    const collectionElement = document.createElement("div");
-    collectionElement.className = `collection ${collection.isOpen ? "is-open" : ""}`;
-    collectionElement.setAttribute(
-      "draggable",
-      bookmarkManagerData.collectionSortOrder === "userdefined",
-    );
-    collectionElement.dataset.collectionId = collection.id;
+    const collectionElement = createCollectionElement(collection, {
+      isSearch: false,
+    });
+    collectionsContainer.appendChild(collectionElement);
+  });
+}
 
-    // Collection Header
-    const header = document.createElement("div");
-    header.className = "collection-header";
+function createCollectionElement(collection, options = {}) {
+  const isSearch = !!options.isSearch;
+  const matchedBookmarkIds = options.matchedBookmarkIds || null;
 
-    // Drag Handle - only show for userdefined sorting
-    const dragHandle = document.createElement("span");
-    dragHandle.className = "drag-handle";
-    dragHandle.textContent = "☰";
-    dragHandle.setAttribute(
-      "draggable",
-      bookmarkManagerData.collectionSortOrder === "userdefined",
-    );
-    if (bookmarkManagerData.collectionSortOrder !== "userdefined") {
-      dragHandle.style.display = "none";
-    }
+  const collectionElement = document.createElement("div");
+  collectionElement.className = `collection ${isSearch || collection.isOpen ? "is-open" : ""}`;
+  collectionElement.setAttribute(
+    "draggable",
+    !isSearch && bookmarkManagerData.collectionSortOrder === "userdefined",
+  );
+  collectionElement.dataset.collectionId = collection.id;
 
-    // Title Area
-    const titleArea = document.createElement("div");
-    titleArea.className = "collection-title-area";
+  // Breadcrumb for search mode (identifying Space > Collection with quick jump)
+  if (isSearch) {
+    const breadcrumb = document.createElement("div");
+    breadcrumb.className = "collection-breadcrumb search-breadcrumb";
 
-    // Collection Title
-    const title = document.createElement("h2");
-    title.textContent = collection.name;
+    const spaces =
+      collection.spaces &&
+      Array.isArray(collection.spaces) &&
+      collection.spaces.length > 0
+        ? collection.spaces
+        : ["Bookmarks"];
 
-    // Spaces indicator
-    if (collection.spaces && collection.spaces.length > 1) {
-      const spacesIndicator = document.createElement("span");
-      spacesIndicator.className = "spaces-indicator";
-      spacesIndicator.style.cssText = `
-                        font-size: 12px; 
-                        color: ${document.body.classList.contains("dark-mode") ? "#999" : "#666"}; 
-                        margin-left: 10px;
-                        font-weight: normal;
-                    `;
-      const visibleSpaces = collection.spaces.filter((s) => s !== "Bookmarks");
-      if (visibleSpaces.length > 0) {
-        spacesIndicator.textContent = `(${visibleSpaces.join(", ")})`;
-        title.appendChild(spacesIndicator);
+    spaces.forEach((spaceName, index) => {
+      if (index > 0) {
+        const comma = document.createElement("span");
+        comma.className = "breadcrumb-separator";
+        comma.textContent = ", ";
+        breadcrumb.appendChild(comma);
       }
-    }
+      const spaceSpan = document.createElement("span");
+      spaceSpan.className = "breadcrumb-space";
+      spaceSpan.textContent = spaceName;
+      spaceSpan.title = `Switch to "${spaceName}" space`;
+      spaceSpan.addEventListener("click", (e) => {
+        e.stopPropagation();
+        selectSpace(spaceName);
 
-    // Toggle Button
-    const toggleBtn = document.createElement("button");
-    toggleBtn.className = "toggle-collection";
-    toggleBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down-icon lucide-chevron-down"><path d="m6 9 6 6 6-6"/></svg>`;
-
-    // Action Buttons
-    const actions = document.createElement("div");
-    actions.className = "collection-actions";
-
-    // Skapa alla knappar
-    const buttons = [
-      {
-        className: "launch-collection",
-        text: "🚀",
-        title: "Open bookmarks in a Chrome group",
-        action: () => launchCollection(collection.id),
-      },
-      {
-        className: "openall-collection",
-        icon: "outbox",
-        title: "Open bookmarks in this collection",
-        action: () => launchAllTabs(collection.id),
-      },
-      {
-        className: "fetch-alltabs",
-        icon: "inbox",
-        title: "Get all Chrome tabs",
-        action: () => fetchAllTabs(collection.id),
-      },
-      {
-        className: "add-bookmark",
-        text: "+",
-        title: "Create bookmark",
-        action: () => addBookmark(collection.id),
-      },
-      {
-        className: "edit-collection",
-        text: "✏️",
-        title: "Edit collection",
-        action: () => editCollection(collection.id),
-      },
-      {
-        className: "edit-spaces",
-        text: "🏷️",
-        title: "Manage spaces for this collection",
-        action: () => editCollectionSpaces(collection.id),
-      },
-      ...(bookmarkManagerData.collectionSortOrder === "userdefined"
-        ? [
-            {
-              className: "move-collection",
-              text: "▲",
-              title: "Move collection up",
-              action: () => moveCollection(collection.id, -1),
-            },
-            {
-              className: "move-collection",
-              text: "▼",
-              title: "Move collection down",
-              action: () => moveCollection(collection.id, 1),
-            },
-          ]
-        : []),
-      {
-        className: "delete-collection",
-        text: "🗑️",
-        title: "Delete collection",
-        action: () => deleteCollection(collection.id),
-      },
-    ];
-
-    buttons.forEach((btnConfig) => {
-      const btn = document.createElement("button");
-      btn.className = `collection-button ${btnConfig.className}`;
-      btn.title = btnConfig.title;
-      btn.addEventListener("click", btnConfig.action);
-
-      // Kolla om vi ska använda SVG i stället för text
-      if (btnConfig.icon === "inbox") {
-        btn.innerHTML = svgInbox;
-      } else if (btnConfig.icon === "outbox") {
-        btn.innerHTML = svgOutbox;
-      } else {
-        // Annars använd vanlig text
-        btn.textContent = btnConfig.text;
-      }
-
-      actions.appendChild(btn);
+        setTimeout(() => {
+          const targetCol = document.querySelector(
+            `.collection[data-collection-id="${collection.id}"]`,
+          );
+          if (targetCol) {
+            targetCol.scrollIntoView({ behavior: "smooth", block: "center" });
+            targetCol.classList.add("collection-highlight-flash");
+            setTimeout(
+              () => targetCol.classList.remove("collection-highlight-flash"),
+              1500,
+            );
+          }
+        }, 120);
+      });
+      breadcrumb.appendChild(spaceSpan);
     });
 
-    // Bygg ihop headern
-    titleArea.appendChild(dragHandle);
-    titleArea.appendChild(title);
-    titleArea.appendChild(toggleBtn);
-    header.appendChild(titleArea);
-    header.appendChild(actions);
+    const separator = document.createElement("span");
+    separator.className = "breadcrumb-separator";
+    separator.textContent = ">";
+    breadcrumb.appendChild(separator);
 
-    // Bookmarks Container
-    // Bookmarks Container
-    const bookmarksWrapper = document.createElement("div");
-    bookmarksWrapper.className = "bookmarks-wrapper";
+    const collectionSpan = document.createElement("span");
+    collectionSpan.className = "breadcrumb-collection";
+    collectionSpan.textContent = collection.name;
+    collectionSpan.title = "Jump to this collection";
+    collectionSpan.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const currentSpace = bookmarkManagerData.currentSpace || "Bookmarks";
+      const targetSpace =
+        collection.spaces && collection.spaces.includes(currentSpace)
+          ? currentSpace
+          : (collection.spaces && collection.spaces[0]) || "Bookmarks";
 
-    const bookmarksContainer = document.createElement("div");
-    bookmarksContainer.className = "bookmarks";
-    // bookmarksContainer.style.display = collection.isOpen ? "flex" : "none";
-    bookmarksWrapper.appendChild(bookmarksContainer);
+      selectSpace(targetSpace);
 
-    // Lägg till bokmärken (filtrera bort raderade)
-    collection.bookmarks
-      .filter((b) => !b.deleted)
-      .sort((a, b) => a.position - b.position)
-      .forEach((bookmark) => {
-        const bookmarkElement = createBookmarkElement(bookmark, collection.id);
-        bookmarksContainer.appendChild(bookmarkElement);
-      });
+      setTimeout(() => {
+        const targetCol = document.querySelector(
+          `.collection[data-collection-id="${collection.id}"]`,
+        );
+        if (targetCol) {
+          targetCol.scrollIntoView({ behavior: "smooth", block: "center" });
+          targetCol.classList.add("collection-highlight-flash");
+          setTimeout(
+            () => targetCol.classList.remove("collection-highlight-flash"),
+            1500,
+          );
+        }
+      }, 120);
+    });
+    breadcrumb.appendChild(collectionSpan);
 
-    // Lägg till "dra hit" om tom
-    if (bookmarksContainer.children.length === 0) {
-      const emptyMsg = document.createElement("div");
-      emptyMsg.className = "empty-collection-message";
-      emptyMsg.textContent = "Drag bookmarks here";
-      emptyMsg.dataset.collectionId = collection.id;
-      addEmptyMessageListeners(emptyMsg);
-      bookmarksContainer.appendChild(emptyMsg);
+    collectionElement.appendChild(breadcrumb);
+  }
+
+  // Collection Header
+  const header = document.createElement("div");
+  header.className = "collection-header";
+
+  // Drag Handle - only show for userdefined sorting when not searching
+  const dragHandle = document.createElement("span");
+  dragHandle.className = "drag-handle";
+  dragHandle.textContent = "☰";
+  dragHandle.setAttribute(
+    "draggable",
+    !isSearch && bookmarkManagerData.collectionSortOrder === "userdefined",
+  );
+  if (isSearch || bookmarkManagerData.collectionSortOrder !== "userdefined") {
+    dragHandle.style.display = "none";
+  }
+
+  // Title Area
+  const titleArea = document.createElement("div");
+  titleArea.className = "collection-title-area";
+
+  // Collection Title
+  const title = document.createElement("h2");
+  title.textContent = collection.name;
+
+  // Spaces indicator (shown only in normal mode when collection belongs to multiple spaces)
+  if (!isSearch && collection.spaces && collection.spaces.length > 1) {
+    const spacesIndicator = document.createElement("span");
+    spacesIndicator.className = "spaces-indicator";
+    spacesIndicator.style.cssText = `
+      font-size: 12px; 
+      color: ${document.body.classList.contains("dark-mode") ? "#999" : "#666"}; 
+      margin-left: 10px;
+      font-weight: normal;
+    `;
+    const visibleSpaces = collection.spaces.filter((s) => s !== "Bookmarks");
+    if (visibleSpaces.length > 0) {
+      spacesIndicator.textContent = `(${visibleSpaces.join(", ")})`;
+      title.appendChild(spacesIndicator);
+    }
+  }
+
+  // Toggle Button
+  const toggleBtn = document.createElement("button");
+  toggleBtn.className = "toggle-collection";
+  toggleBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down-icon lucide-chevron-down"><path d="m6 9 6 6 6-6"/></svg>`;
+
+  // Action Buttons
+  const actions = document.createElement("div");
+  actions.className = "collection-actions";
+
+  const buttons = [
+    {
+      className: "launch-collection",
+      text: "🚀",
+      title: "Open bookmarks in a Chrome group",
+      action: () => launchCollection(collection.id),
+    },
+    {
+      className: "openall-collection",
+      icon: "outbox",
+      title: "Open bookmarks in this collection",
+      action: () => launchAllTabs(collection.id),
+    },
+    {
+      className: "fetch-alltabs",
+      icon: "inbox",
+      title: "Get all Chrome tabs",
+      action: () => fetchAllTabs(collection.id),
+    },
+    {
+      className: "add-bookmark",
+      text: "+",
+      title: "Create bookmark",
+      action: () => addBookmark(collection.id),
+    },
+    {
+      className: "edit-collection",
+      text: "✏️",
+      title: "Edit collection",
+      action: () => editCollection(collection.id),
+    },
+    {
+      className: "edit-spaces",
+      text: "🏷️",
+      title: "Manage spaces for this collection",
+      action: () => editCollectionSpaces(collection.id),
+    },
+    ...(!isSearch && bookmarkManagerData.collectionSortOrder === "userdefined"
+      ? [
+          {
+            className: "move-collection",
+            text: "▲",
+            title: "Move collection up",
+            action: () => moveCollection(collection.id, -1),
+          },
+          {
+            className: "move-collection",
+            text: "▼",
+            title: "Move collection down",
+            action: () => moveCollection(collection.id, 1),
+          },
+        ]
+      : []),
+    {
+      className: "delete-collection",
+      text: "🗑️",
+      title: "Delete collection",
+      action: () => deleteCollection(collection.id),
+    },
+  ];
+
+  buttons.forEach((btnConfig) => {
+    const btn = document.createElement("button");
+    btn.className = `collection-button ${btnConfig.className}`;
+    btn.title = btnConfig.title;
+    btn.addEventListener("click", btnConfig.action);
+
+    if (btnConfig.icon === "inbox") {
+      btn.innerHTML = svgInbox;
+    } else if (btnConfig.icon === "outbox") {
+      btn.innerHTML = svgOutbox;
+    } else {
+      btn.textContent = btnConfig.text;
     }
 
-    // Event Listeners
-    dragHandle.addEventListener("dragstart", dragStartCollection);
-    dragHandle.addEventListener("dragend", dragEnd);
-    toggleBtn.addEventListener("click", () => toggleCollection(collection.id));
+    actions.appendChild(btn);
+  });
 
-    // Sammansätt allt
-    collectionElement.appendChild(header);
-    collectionElement.appendChild(bookmarksWrapper);
-    collectionsContainer.appendChild(collectionElement);
+  // Build header
+  titleArea.appendChild(dragHandle);
+  titleArea.appendChild(title);
+  titleArea.appendChild(toggleBtn);
+  header.appendChild(titleArea);
+  header.appendChild(actions);
 
-    // Draghanterare för hela collection
-    addCollectionDragListeners(collectionElement);
+  // Bookmarks Wrapper
+  const bookmarksWrapper = document.createElement("div");
+  bookmarksWrapper.className = "bookmarks-wrapper";
 
-    // Trigger the filter to reapply after rendering
-    const searchBox = document.getElementById("searchBox");
-    if (searchBox) {
-      const event = new Event("input");
-      searchBox.dispatchEvent(event);
+  const bookmarksContainer = document.createElement("div");
+  bookmarksContainer.className = "bookmarks";
+  bookmarksWrapper.appendChild(bookmarksContainer);
+
+  // Filter bookmarks: non-deleted, and if matchedBookmarkIds is set, only matching ones
+  const activeBookmarks = (collection.bookmarks || [])
+    .filter((b) => !b.deleted)
+    .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+
+  const bookmarksToRender = matchedBookmarkIds
+    ? activeBookmarks.filter((b) => matchedBookmarkIds.has(b.id))
+    : activeBookmarks;
+
+  bookmarksToRender.forEach((bookmark) => {
+    const bookmarkElement = createBookmarkElement(bookmark, collection.id);
+    if (bookmarkElement) {
+      bookmarksContainer.appendChild(bookmarkElement);
     }
   });
 
-  saveToLocalStorage();
+  // Empty state if no bookmarks
+  if (bookmarksContainer.children.length === 0) {
+    const emptyMsg = document.createElement("div");
+    emptyMsg.className = "empty-collection-message";
+    emptyMsg.textContent = isSearch
+      ? "No matching bookmarks in this collection"
+      : "Drag bookmarks here";
+    emptyMsg.dataset.collectionId = collection.id;
+    bookmarksContainer.appendChild(emptyMsg);
+  }
+
+  // Event Listeners
+  toggleBtn.addEventListener("click", () => toggleCollection(collection.id));
+
+  // Assemble
+  collectionElement.appendChild(header);
+  collectionElement.appendChild(bookmarksWrapper);
+
+  addCollectionDragListeners(collectionElement);
+
+  return collectionElement;
 }
 
 function launchAllTabs(collectionId) {
@@ -1949,7 +2262,8 @@ function launchAllTabs(collectionId) {
     // Filtrera bort raderade bokmärken och samla URL:er
     const urls = collection.bookmarks
       .filter((bookmark) => !bookmark.deleted)
-      .map((bookmark) => bookmark.url);
+      .map((bookmark) => normalizeUrl(bookmark.url))
+      .filter(Boolean);
 
     // Öppna varje URL i en ny flik
     urls.forEach((url) => {
@@ -1972,8 +2286,6 @@ function createButton(className, text, tooltipText) {
 
 async function fetchAllTabs(collectionId) {
   try {
-    // Hämta den fullständiga URL:en för bm.html (vår egen sida)
-    const selfUrl = chrome.runtime.getURL("bm.html");
     chrome.runtime.sendMessage({ action: "getTabs" }, (response) => {
       if (response && response.length > 0) {
         let allTabs = [];
@@ -1987,10 +2299,8 @@ async function fetchAllTabs(collectionId) {
           console.error("Collection not found:", collectionId);
           return;
         }
-        allTabs.forEach((tab) => {
-          // Hoppa över vår egen sida så vi inte stänger den
-          if (tab.url === selfUrl) return;
-
+        const tabsToSave = allTabs.filter(isSavableTab);
+        tabsToSave.forEach((tab) => {
           const newBookmark = {
             id: generateUUID(),
             title: tab.title,
@@ -2002,14 +2312,9 @@ async function fetchAllTabs(collectionId) {
             position: collection.bookmarks.length,
           };
           collection.bookmarks.push(newBookmark);
-          // Stäng fliken om inställningen är aktiv, och om det inte är vår egen sida
-          if (bookmarkManagerData.closeWhenSaveTab && (tab.tabId || tab.id)) {
-            chrome.tabs.remove(tab.tabId || tab.id);
-          }
         });
-        collection.lastModified = Date.now();
+        saveAndCloseTabs(tabsToSave);
         renderCollections();
-        saveToLocalStorage();
       }
     });
   } catch (error) {
@@ -2020,8 +2325,11 @@ async function fetchAllTabs(collectionId) {
 // Uppdaterad createBookmarkElement funktion
 function createBookmarkElement(bookmark, collectionId) {
   if (bookmark.deleted) return null; // ❌ Filtrera här
-  const bookmarkElement = document.createElement("div");
+  const bookmarkElement = document.createElement("a");
   bookmarkElement.className = "bookmark";
+  const url = normalizeUrl(bookmark.url);
+  if (url) bookmarkElement.href = url;
+  if (bookmarkManagerData.openInNewTab) bookmarkElement.target = "_blank";
   bookmarkElement.setAttribute("draggable", "true");
   bookmarkElement.dataset.collectionId = collectionId;
   bookmarkElement.dataset.bookmarkId = bookmark.id;
@@ -2031,7 +2339,8 @@ function createBookmarkElement(bookmark, collectionId) {
   // Validate and clean favicon URL before using it
   let iconSrc = getSafeIconUrl(bookmark.icon);
   bookmarkIcon.src = iconSrc;
-  bookmarkIcon.alt = "Icon";
+  bookmarkIcon.alt = "";
+  bookmarkIcon.draggable = false; // the card is what gets dragged
 
   // Handle favicon loading errors gracefully
   bookmarkIcon.onerror = function () {
@@ -2068,23 +2377,27 @@ function createBookmarkElement(bookmark, collectionId) {
   bookmarkElement.appendChild(deleteIcon);
 
   bookmarkElement.addEventListener("dragstart", dragStartBookmark);
-  bookmarkElement.addEventListener("dragend", dragEnd);
   bookmarkElement.addEventListener("dragover", dragOverBookmark);
-  bookmarkElement.addEventListener("drop", dropBookmark);
 
   editIcon.addEventListener("click", (e) => {
+    e.preventDefault(); // the icon is inside the link
     e.stopPropagation();
     editBookmark(collectionId, bookmark.id);
   });
 
   deleteIcon.addEventListener("click", (e) => {
+    e.preventDefault();
     e.stopPropagation();
     deleteBookmark(collectionId, bookmark.id);
   });
 
-  bookmarkElement.addEventListener("click", () =>
-    openBookmark(collectionId, bookmark.id),
-  );
+  // Chrome does not follow links to its own pages (chrome://) or to local files
+  if (url && !/^https?:/i.test(url)) {
+    bookmarkElement.addEventListener("click", (e) => {
+      e.preventDefault();
+      chrome.tabs.create({ url });
+    });
+  }
 
   // Lägg till hover-effekter
   bookmarkElement.addEventListener("dragover", function (e) {
@@ -2286,22 +2599,16 @@ function enrichCollection(collection) {
 function enrichSpace(space) {
   // Om spacet är en gammal sträng, konvertera det först
   if (typeof space === "string") {
-    return {
-      name: space,
-      deleted: false,
-      lastModified: Date.now(),
-    };
+    space = { name: space };
   }
 
   // Säkerställ att alla fält finns och har rätt typ
   return {
     name: space.name || "Unnamed Space", // Fallback
     deleted: space.deleted || false,
-    // KRITISK RAD: Garantera att lastModified är ett tal
-    lastModified:
-      space.lastModified && Number(space.lastModified)
-        ? Number(space.lastModified)
-        : Date.now(),
+    // Without a date it counts as the oldest. With today's date, the default space of a new
+    // install would bring back one that was deleted on another computer.
+    lastModified: Number(space.lastModified) || 0,
   };
 }
 
@@ -2314,27 +2621,261 @@ function formatDate(date) {
 
 // Uppdaterad funktion för att lägga till en ny samling
 function addCollection() {
-  const today = new Date();
-  const name = prompt("Enter collection name:", formatDate(today));
-  if (name) {
-    bookmarkManagerData.collections.forEach((c) => {
-      c.position++;
-      c.lastModified = Date.now();
+  const modal = document.getElementById("addCollectionModal");
+  const nameInput = document.getElementById("newCollectionNameInput");
+  const breadcrumbSpace = document.getElementById("breadcrumbSpaceName");
+  const breadcrumbCollection = document.getElementById(
+    "breadcrumbCollectionName",
+  );
+
+  if (!modal || !nameInput) return;
+
+  const currentSpace = bookmarkManagerData.currentSpace || "Bookmarks";
+  if (breadcrumbSpace) {
+    breadcrumbSpace.textContent = currentSpace;
+  }
+
+  nameInput.value = "";
+  if (breadcrumbCollection) {
+    breadcrumbCollection.textContent = "";
+  }
+
+  modal.style.display = "block";
+  setTimeout(() => {
+    nameInput.focus();
+  }, 50);
+}
+
+function closeAddCollectionModal() {
+  const modal = document.getElementById("addCollectionModal");
+  if (modal) {
+    modal.style.display = "none";
+  }
+}
+
+function confirmAddCollection() {
+  const nameInput = document.getElementById("newCollectionNameInput");
+  if (!nameInput) return;
+
+  const name = nameInput.value.trim();
+  if (!name) {
+    nameInput.focus();
+    return;
+  }
+
+  // One place before the first, so that the other collections do not have to change
+  const firstPosition = Math.min(
+    1,
+    ...bookmarkManagerData.collections.map((c) => c.position || 0),
+  );
+
+  const currentSpace = bookmarkManagerData.currentSpace || "Bookmarks";
+  const newCollection = {
+    id: generateUUID(),
+    name: name,
+    isOpen: true,
+    lastModified: Date.now(),
+    deleted: false,
+    position: firstPosition - 1,
+    bookmarks: [],
+    spaces: [currentSpace],
+  };
+  bookmarkManagerData.collections.push(newCollection);
+  renderCollections();
+  saveToLocalStorage();
+  closeAddCollectionModal();
+}
+
+function initializeAddCollectionModal() {
+  const modal = document.getElementById("addCollectionModal");
+  const nameInput = document.getElementById("newCollectionNameInput");
+  const breadcrumbCollection = document.getElementById(
+    "breadcrumbCollectionName",
+  );
+  const closeBtn = document.getElementById("closeAddCollectionModal");
+  const cancelBtn = document.getElementById("cancelAddCollectionBtn");
+  const confirmBtn = document.getElementById("confirmAddCollectionBtn");
+
+  if (nameInput) {
+    nameInput.addEventListener("input", (e) => {
+      if (breadcrumbCollection) {
+        breadcrumbCollection.textContent = e.target.value;
+      }
     });
 
-    const newCollection = {
-      id: generateUUID(),
-      name: name,
-      isOpen: true,
-      lastModified: Date.now(),
-      deleted: false,
-      position: 0, //bookmarkManagerData.collections.length,
-      bookmarks: [],
-    };
-    bookmarkManagerData.collections.push(newCollection);
-    renderCollections();
-    saveToLocalStorage();
+    nameInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        confirmAddCollection();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAddCollectionModal();
+      }
+    });
   }
+
+  if (closeBtn) {
+    closeBtn.addEventListener("click", closeAddCollectionModal);
+  }
+
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", closeAddCollectionModal);
+  }
+
+  if (confirmBtn) {
+    confirmBtn.addEventListener("click", confirmAddCollection);
+  }
+
+  if (modal) {
+    window.addEventListener("click", (event) => {
+      if (event.target === modal) {
+        closeAddCollectionModal();
+      }
+    });
+  }
+}
+
+// The edit windows call these when saving instead of keeping the object from when they were
+// opened: a sync in between replaces the data, and a change to the old object would be lost.
+// "google.com" becomes "https://google.com". Returns "" when it cannot be an address.
+function normalizeUrl(input) {
+  const text = (input || "").trim();
+  const hasProtocol =
+    /^([a-z][a-z\d+.-]*:\/\/|(about|blob|data|javascript|mailto|tel|view-source):)/i;
+  const isLocal = /^(localhost|\d+(\.\d+){3})([:/?#]|$)/i;
+
+  const url = hasProtocol.test(text)
+    ? text
+    : `${isLocal.test(text) ? "http" : "https"}://${text.replace(/^\/\//, "")}`;
+  // Chrome accepts spaces in the site name, but no site has them
+  const hasSpaceInHost = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*\s/i.test(url);
+  return URL.canParse(url) && !hasSpaceInHost ? url : "";
+}
+
+// Pages that make sense as a bookmark: not chrome://, not this or other extensions
+function isSavableTab(tab) {
+  return /^(https?|file):/i.test(tab.url || "");
+}
+
+function findCollection(collectionId) {
+  return bookmarkManagerData.collections.find((c) => c.id === collectionId);
+}
+
+function findBookmark(bookmarkId) {
+  return bookmarkManagerData.collections
+    .flatMap((c) => c.bookmarks)
+    .find((b) => b.id === bookmarkId);
+}
+
+function getPrimarySpaceForCollection(collection) {
+  const currentSpace = bookmarkManagerData.currentSpace || "Bookmarks";
+  if (Array.isArray(collection?.spaces) && collection.spaces.length > 0) {
+    if (collection.spaces.includes(currentSpace)) {
+      return currentSpace;
+    }
+    return collection.spaces[0];
+  }
+  return currentSpace;
+}
+
+function createStandardModal({ title, contentClass = "add-collection-modal-content", onClose }) {
+  const modal = document.createElement("div");
+  modal.className = "modal";
+  modal.style.display = "block";
+
+  const modalContent = document.createElement("div");
+  modalContent.className = `modal-content ${contentClass}`;
+
+  const closeBtn = document.createElement("span");
+  closeBtn.className = "close-modal";
+  closeBtn.innerHTML = "&times;";
+
+  const modalBody = document.createElement("div");
+  modalBody.className = "add-collection-modal-body";
+
+  const section = document.createElement("div");
+  section.className = "settings-section";
+  section.style.marginBottom = "0";
+
+  const heading = document.createElement("h3");
+  heading.textContent = title;
+  section.appendChild(heading);
+
+  modalBody.appendChild(section);
+  modalContent.appendChild(closeBtn);
+  modalContent.appendChild(modalBody);
+  modal.appendChild(modalContent);
+
+  let isClosed = false;
+  function closeModal() {
+    if (isClosed) return;
+    isClosed = true;
+    document.removeEventListener("keydown", handleEscKey);
+    if (modal.parentNode) {
+      modal.parentNode.removeChild(modal);
+    }
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  }
+
+  function handleEscKey(e) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeModal();
+    }
+  }
+
+  closeBtn.addEventListener("click", closeModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      closeModal();
+    }
+  });
+  document.addEventListener("keydown", handleEscKey);
+
+  document.body.appendChild(modal);
+
+  return { modal, modalContent, section, closeModal };
+}
+
+function createModalBreadcrumb({ space, collection, bookmark }) {
+  const breadcrumb = document.createElement("div");
+  breadcrumb.className = "collection-breadcrumb";
+
+  const spaceSpan = document.createElement("span");
+  spaceSpan.className = "breadcrumb-space";
+  spaceSpan.textContent = space || "Bookmarks";
+  breadcrumb.appendChild(spaceSpan);
+
+  let collectionSpan = null;
+  if (collection !== undefined) {
+    const sep1 = document.createElement("span");
+    sep1.className = "breadcrumb-separator";
+    sep1.textContent = ">";
+    breadcrumb.appendChild(sep1);
+
+    collectionSpan = document.createElement("span");
+    collectionSpan.className = "breadcrumb-collection";
+    collectionSpan.textContent = collection;
+    breadcrumb.appendChild(collectionSpan);
+  }
+
+  let bookmarkSpan = null;
+  if (bookmark !== undefined) {
+    const sep2 = document.createElement("span");
+    sep2.className = "breadcrumb-separator";
+    sep2.textContent = ">";
+    breadcrumb.appendChild(sep2);
+
+    bookmarkSpan = document.createElement("span");
+    bookmarkSpan.className = "breadcrumb-bookmark";
+    bookmarkSpan.textContent = bookmark;
+    breadcrumb.appendChild(bookmarkSpan);
+  }
+
+  return { breadcrumb, spaceSpan, collectionSpan, bookmarkSpan };
 }
 
 // Uppdaterad funktion för att redigera en samling
@@ -2344,141 +2885,89 @@ function editCollection(collectionId) {
   );
   if (!collection) return;
 
-  // Kontrollera om dark mode är aktivt
-  const isDarkMode = document.body.classList.contains("dark-mode");
-  const dialogBg = isDarkMode ? "#2a2a2a" : "white";
-  const textColor = isDarkMode ? "#e0e0e0" : "#333";
-  const inputBg = isDarkMode ? "#3a3a3a" : "white";
-  const inputBorder = isDarkMode ? "#555" : "#ccc";
-  const cancelBg = isDarkMode ? "#444" : "#f0f0f0";
-  const cancelTextColor = isDarkMode ? "#e0e0e0" : "#333";
-
-  // Skapa overlay
-  const overlay = document.createElement("div");
-  overlay.style.cssText = `
-        position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
-        background: rgba(0,0,0,0.5); z-index: 9999; display: flex; 
-        align-items: center; justify-content: center;
-    `;
-
-  // Skapa dialog
-  const dialog = document.createElement("div");
-  dialog.style.cssText = `
-        background: ${dialogBg}; color: ${textColor}; padding: 25px; border-radius: 12px; 
-        box-shadow: 0 8px 32px rgba(0,0,0,0.3); min-width: 350px; max-width: 500px;
-        border: 1px solid ${isDarkMode ? "#555" : "#ddd"};
-        backdrop-filter: blur(10px); animation: fadeIn 0.2s ease;
-    `;
-
-  dialog.innerHTML = `
-        <h3 style="color: ${textColor}; margin-top: 0; margin-bottom: 20px; font-size: 18px;">Edit Collection Name</h3>
-        <div style="margin: 15px 0;">
-            <label style="display: block; margin-bottom: 8px; color: ${textColor}; font-weight: 500;">Collection Name:</label>
-            <input type="text" id="collectionNameInput" value="${collection.name}" style="
-                width: 100%; padding: 12px; border: 2px solid ${inputBorder}; 
-                border-radius: 6px; font-size: 14px; box-sizing: border-box;
-                background: ${inputBg}; color: ${textColor};
-                transition: border-color 0.2s ease;
-            " placeholder="Enter collection name">
-        </div>
-        <div style="margin-top: 25px; text-align: right;">
-            <button id="cancelEdit" style="
-                margin-right: 12px; padding: 10px 20px; background: ${cancelBg}; 
-                color: ${cancelTextColor}; border: 1px solid ${isDarkMode ? "#666" : "#ccc"}; 
-                border-radius: 6px; cursor: pointer; font-size: 14px;
-                transition: all 0.2s ease;
-            ">Cancel</button>
-            <button id="saveEdit" style="
-                padding: 10px 20px; background: #4CAF50; color: white; 
-                border: none; border-radius: 6px; cursor: pointer; font-size: 14px;
-                transition: all 0.2s ease;
-            ">Save</button>
-        </div>
-    `;
-
-  // Lägg till CSS animation
-  const style = document.createElement("style");
-  style.textContent = `
-        @keyframes fadeIn {
-            from { opacity: 0; transform: scale(0.9); }
-            to { opacity: 1; transform: scale(1); }
-        }
-    `;
-  document.head.appendChild(style);
-
-  overlay.appendChild(dialog);
-  document.body.appendChild(overlay);
-
-  // Fokusera på input och markera text
-  const input = dialog.querySelector("#collectionNameInput");
-  setTimeout(() => {
-    input.focus();
-    input.select();
-  }, 100);
-
-  // Lägg till hover effects
-  const cancelBtn = dialog.querySelector("#cancelEdit");
-  const saveBtn = dialog.querySelector("#saveEdit");
-
-  cancelBtn.addEventListener("mouseenter", () => {
-    cancelBtn.style.background = isDarkMode ? "#555" : "#e0e0e0";
-  });
-  cancelBtn.addEventListener("mouseleave", () => {
-    cancelBtn.style.background = cancelBg;
+  const { section, closeModal } = createStandardModal({
+    title: "Edit Collection",
   });
 
-  saveBtn.addEventListener("mouseenter", () => {
-    saveBtn.style.background = "#45a049";
+  const { breadcrumb, collectionSpan } = createModalBreadcrumb({
+    space: getPrimarySpaceForCollection(collection),
+    collection: collection.name || "",
   });
-  saveBtn.addEventListener("mouseleave", () => {
-    saveBtn.style.background = "#4CAF50";
+  section.appendChild(breadcrumb);
+
+  const formGroup = document.createElement("div");
+  formGroup.className = "form-group";
+
+  const label = document.createElement("label");
+  label.className = "form-label";
+  label.setAttribute("for", "editCollectionNameInput");
+  label.textContent = "Name";
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.id = "editCollectionNameInput";
+  input.className = "form-input";
+  input.placeholder = "Collection name...";
+  input.value = collection.name || "";
+
+  input.addEventListener("input", () => {
+    input.classList.remove("input-error");
+    if (collectionSpan) {
+      collectionSpan.textContent = input.value;
+    }
   });
 
-  input.addEventListener("focus", () => {
-    input.style.borderColor = "#4CAF50";
-  });
-  input.addEventListener("blur", () => {
-    input.style.borderColor = inputBorder;
-  });
+  formGroup.appendChild(label);
+  formGroup.appendChild(input);
+  section.appendChild(formGroup);
 
-  // Event handlers
-  function closeDialog() {
-    document.body.removeChild(overlay);
-    document.head.removeChild(style);
-  }
+  const actions = document.createElement("div");
+  actions.className = "add-collection-actions";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn btn-secondary";
+  cancelBtn.textContent = "Cancel";
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "btn btn-primary";
+  saveBtn.textContent = "Save";
+
+  actions.appendChild(cancelBtn);
+  actions.appendChild(saveBtn);
+  section.appendChild(actions);
 
   function saveCollection() {
     const newName = input.value.trim();
-    if (newName && newName !== collection.name) {
-      collection.name = newName;
-      collection.lastModified = Date.now();
+    if (!newName) {
+      input.classList.add("input-error");
+      input.focus();
+      return;
+    }
+    const currentCollection = findCollection(collectionId);
+    if (newName !== currentCollection.name) {
+      currentCollection.name = newName;
+      currentCollection.lastModified = Date.now();
       saveToLocalStorage();
       renderCollections();
     }
-    closeDialog();
+    closeModal();
   }
 
-  // Button events
-  cancelBtn.addEventListener("click", closeDialog);
+  cancelBtn.addEventListener("click", closeModal);
   saveBtn.addEventListener("click", saveCollection);
-
-  // Enter key to save, Escape to cancel
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       saveCollection();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      closeDialog();
     }
   });
 
-  // Click outside to close
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) {
-      closeDialog();
-    }
-  });
+  setTimeout(() => {
+    input.focus();
+    input.select();
+  }, 50);
 }
 
 function editCollectionSpaces(collectionId) {
@@ -2487,112 +2976,107 @@ function editCollectionSpaces(collectionId) {
   );
   if (!collection) return;
 
-  // Skapa en dialog för att välja spaces
   migrateSpacesToObjectFormat();
-  const availableSpaces = bookmarkManagerData.spaces
-    .filter((space) => !space.deleted)
-    .map((space) => space.name) || ["Bookmarks"];
-  const currentSpaces = collection.spaces || ["Bookmarks"];
+  const availableSpaces =
+    bookmarkManagerData.spaces
+      .filter((space) => !space.deleted)
+      .map((space) => space.name) || ["Bookmarks"];
+  const currentSpaces =
+    Array.isArray(collection.spaces) && collection.spaces.length > 0
+      ? collection.spaces
+      : ["Bookmarks"];
 
-  // Kontrollera om dark mode är aktivt för labels
-  const isDarkMode = document.body.classList.contains("dark-mode");
-  const labelColor = isDarkMode ? "#e0e0e0" : "#333";
-
-  const spacesHtml = availableSpaces
-    .map((space) => {
-      const checked = currentSpaces.includes(space) ? "checked" : "";
-      return `
-            <label style="display: block; margin: 5px 0; color: ${labelColor}; cursor: pointer;">
-                <input type="checkbox" value="${space}" ${checked} style="margin-right: 8px;">
-                ${space}
-            </label>
-        `;
-    })
-    .join("");
-
-  // Använd samma isDarkMode variabel för dialog
-  const dialogBg = isDarkMode ? "#2a2a2a" : "white";
-  const textColor = isDarkMode ? "#e0e0e0" : "#333";
-  const cancelBg = isDarkMode ? "#444" : "#f0f0f0";
-  const cancelTextColor = isDarkMode ? "#e0e0e0" : "#333";
-
-  const dialogHtml = `
-        <div id="spacesDialog" style="
-            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
-            background: ${dialogBg}; color: ${textColor}; padding: 20px; border-radius: 8px; 
-            box-shadow: 0 4px 20px rgba(0,0,0,0.3); z-index: 10000; min-width: 300px; 
-            max-height: 400px; overflow-y: auto; border: 1px solid ${isDarkMode ? "#555" : "#ddd"};
-        ">
-            <h3 style="color: ${textColor}; margin-top: 0;">Select Spaces for "${collection.name}"</h3>
-            <div style="margin: 15px 0;">
-                ${spacesHtml}
-            </div>
-            <div style="margin-top: 20px; text-align: right;">
-                <button id="cancelSpaces" style="
-                    margin-right: 10px; padding: 8px 16px; background: ${cancelBg}; 
-                    color: ${cancelTextColor}; border: 1px solid ${isDarkMode ? "#666" : "#ccc"}; 
-                    border-radius: 4px; cursor: pointer;
-                ">Cancel</button>
-                <button id="saveSpaces" style="
-                    padding: 8px 16px; background: #4CAF50; color: white; 
-                    border: none; border-radius: 4px; cursor: pointer;
-                ">Save</button>
-            </div>
-        </div>
-        <div id="spacesOverlay" style="
-            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-            background: rgba(0,0,0,0.5); z-index: 9999;
-        "></div>
-    `;
-
-  document.body.insertAdjacentHTML("beforeend", dialogHtml);
-
-  // Add hover effects for buttons
-  const cancelBtn = document.getElementById("cancelSpaces");
-  const saveBtn = document.getElementById("saveSpaces");
-
-  cancelBtn.addEventListener("mouseenter", () => {
-    cancelBtn.style.backgroundColor = isDarkMode ? "#555" : "#e0e0e0";
-  });
-  cancelBtn.addEventListener("mouseleave", () => {
-    cancelBtn.style.backgroundColor = cancelBg;
+  const { section, closeModal } = createStandardModal({
+    title: "Manage Spaces",
   });
 
-  saveBtn.addEventListener("mouseenter", () => {
-    saveBtn.style.backgroundColor = "#45a049";
+  const formatSpacesLabel = (spacesList) =>
+    spacesList.length > 0 ? spacesList.join(", ") : "Bookmarks";
+
+  const { breadcrumb, spaceSpan } = createModalBreadcrumb({
+    space: formatSpacesLabel(currentSpaces),
+    collection: collection.name || "",
   });
-  saveBtn.addEventListener("mouseleave", () => {
-    saveBtn.style.backgroundColor = "#4CAF50";
+  section.appendChild(breadcrumb);
+
+  const formGroup = document.createElement("div");
+  formGroup.className = "form-group";
+
+  const label = document.createElement("label");
+  label.className = "form-label";
+  label.textContent = "Select spaces for this collection";
+  formGroup.appendChild(label);
+
+  const spacesListEl = document.createElement("div");
+  spacesListEl.className = "modal-spaces-list";
+
+  const checkboxes = [];
+  availableSpaces.forEach((spaceName) => {
+    const isChecked = currentSpaces.includes(spaceName);
+    const optionLabel = document.createElement("label");
+    optionLabel.className = `modal-space-option${isChecked ? " is-checked" : ""}`;
+
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = spaceName;
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = spaceName;
+    checkbox.checked = isChecked;
+
+    checkbox.addEventListener("change", () => {
+      optionLabel.classList.toggle("is-checked", checkbox.checked);
+      const selected = checkboxes
+        .filter((cb) => cb.checked)
+        .map((cb) => cb.value);
+      if (spaceSpan) {
+        spaceSpan.textContent = formatSpacesLabel(selected);
+      }
+    });
+
+    optionLabel.appendChild(nameSpan);
+    optionLabel.appendChild(checkbox);
+    spacesListEl.appendChild(optionLabel);
+    checkboxes.push(checkbox);
   });
 
-  // Add event listeners
-  document.getElementById("saveSpaces").addEventListener("click", () => {
-    const checkboxes = document.querySelectorAll(
-      '#spacesDialog input[type="checkbox"]',
-    );
-    const selectedSpaces = Array.from(checkboxes)
+  formGroup.appendChild(spacesListEl);
+  section.appendChild(formGroup);
+
+  const actions = document.createElement("div");
+  actions.className = "add-collection-actions";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn btn-secondary";
+  cancelBtn.textContent = "Cancel";
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "btn btn-primary";
+  saveBtn.textContent = "Save";
+
+  actions.appendChild(cancelBtn);
+  actions.appendChild(saveBtn);
+  section.appendChild(actions);
+
+  function saveSpaces() {
+    let selectedSpaces = checkboxes
       .filter((cb) => cb.checked)
       .map((cb) => cb.value);
-
-    collection.spaces = selectedSpaces;
-    collection.lastModified = Date.now();
+    if (selectedSpaces.length === 0) {
+      selectedSpaces = [bookmarkManagerData.currentSpace || "Bookmarks"];
+    }
+    const currentCollection = findCollection(collectionId);
+    currentCollection.spaces = selectedSpaces;
+    currentCollection.lastModified = Date.now();
     saveToLocalStorage();
     renderCollections();
+    closeModal();
+  }
 
-    // Remove dialog
-    document.getElementById("spacesDialog").remove();
-    document.getElementById("spacesOverlay").remove();
-  });
-
-  document.getElementById("cancelSpaces").addEventListener("click", () => {
-    document.getElementById("spacesDialog").remove();
-    document.getElementById("spacesOverlay").remove();
-  });
-
-  document.getElementById("spacesOverlay").addEventListener("click", () => {
-    document.getElementById("spacesDialog").remove();
-    document.getElementById("spacesOverlay").remove();
-  });
+  cancelBtn.addEventListener("click", closeModal);
+  saveBtn.addEventListener("click", saveSpaces);
 }
 
 // Uppdaterad toggleCollection funktion
@@ -2602,24 +3086,12 @@ function toggleCollection(collectionId) {
   );
   if (collection) {
     collection.isOpen = !collection.isOpen;
-    collection.lastModified = Date.now();
 
-    // Hitta collection-elementet och uppdatera dess klasser
     const collectionElement = document.querySelector(
       `.collection[data-collection-id="${collectionId}"]`,
     );
     if (collectionElement) {
       collectionElement.classList.toggle("is-open", collection.isOpen);
-
-      // Uppdatera bookmarks container display
-      // Uppdatera bookmarks container display
-      // styles handled by CSS transition on .bookmarks-wrapper
-      /*
-      const bookmarksContainer = collectionElement.querySelector(".bookmarks");
-      if (bookmarksContainer) {
-        bookmarksContainer.style.display = collection.isOpen ? "flex" : "none";
-      }
-      */
     }
 
     saveToLocalStorage();
@@ -2628,17 +3100,35 @@ function toggleCollection(collectionId) {
 
 // Uppdaterad funktion för att ta bort en samling
 function deleteCollection(collectionId) {
-  if (confirm("Are you sure you want to delete this collection?")) {
-    const collectionIndex = bookmarkManagerData.collections.findIndex(
-      (c) => c.id === collectionId,
-    );
-    if (collectionIndex !== -1) {
-      bookmarkManagerData.collections[collectionIndex].deleted = true;
-      bookmarkManagerData.collections[collectionIndex].lastModified =
-        Date.now();
+  const collection = bookmarkManagerData.collections.find(
+    (c) => c.id === collectionId,
+  );
+  if (!collection) return;
+
+  const activeBookmarksCount = (collection.bookmarks || []).filter(
+    (b) => !b.deleted,
+  ).length;
+  const subtitle =
+    activeBookmarksCount > 0
+      ? `${activeBookmarksCount} bookmark(s) in this collection will also be removed.`
+      : "This action cannot be undone.";
+
+  showDeleteConfirmation(
+    "Delete Collection",
+    `Are you sure you want to delete "${collection.name}"?`,
+    subtitle,
+    () => {
+      const currentCollection = findCollection(collectionId);
+      currentCollection.deleted = true;
+      currentCollection.lastModified = Date.now();
+      saveToLocalStorage();
       renderCollections();
-    }
-  }
+    },
+    {
+      space: getPrimarySpaceForCollection(collection),
+      collection: collection.name || "",
+    },
+  );
 }
 
 // Uppdaterad funktion för att lägga till ett bokmärke
@@ -2648,218 +3138,184 @@ async function addBookmark(collectionId) {
   );
   if (!collection) return;
 
-  // Kontrollera om dark mode är aktivt
-  const isDarkMode = document.body.classList.contains("dark-mode");
-  const dialogBg = isDarkMode ? "#2a2a2a" : "white";
-  const textColor = isDarkMode ? "#e0e0e0" : "#333";
-  const inputBg = isDarkMode ? "#3a3a3a" : "white";
-  const inputBorder = isDarkMode ? "#555" : "#ccc";
-  const cancelBg = isDarkMode ? "#444" : "#f0f0f0";
-  const cancelTextColor = isDarkMode ? "#e0e0e0" : "#333";
-
-  // Skapa overlay
-  const overlay = document.createElement("div");
-  overlay.style.cssText = `
-        position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
-        background: rgba(0,0,0,0.5); z-index: 9999; display: flex; 
-        align-items: center; justify-content: center;
-    `;
-
-  // Skapa dialog
-  const dialog = document.createElement("div");
-  dialog.style.cssText = `
-        background: ${dialogBg}; color: ${textColor}; padding: 25px; border-radius: 12px; 
-        box-shadow: 0 8px 32px rgba(0,0,0,0.3); min-width: 400px; max-width: 600px;
-        border: 1px solid ${isDarkMode ? "#555" : "#ddd"};
-        backdrop-filter: blur(10px); animation: fadeIn 0.2s ease;
-    `;
-
-  dialog.innerHTML = `
-        <h3 style="color: ${textColor}; margin-top: 0; margin-bottom: 20px; font-size: 18px;">Create Bookmark</h3>
-        <div style="margin: 15px 0;">
-            <label style="display: block; margin-bottom: 8px; color: ${textColor}; font-weight: 500;">Title:</label>
-            <input type="text" id="bookmarkTitleInput" value="" style="
-                width: 100%; padding: 12px; border: 2px solid ${inputBorder}; 
-                border-radius: 6px; font-size: 14px; box-sizing: border-box;
-                background: ${inputBg}; color: ${textColor};
-                transition: border-color 0.2s ease;
-            " placeholder="Enter bookmark title">
-        </div>
-        <div style="margin: 15px 0;">
-            <label style="display: block; margin-bottom: 8px; color: ${textColor}; font-weight: 500;">URL:</label>
-            <input type="url" id="bookmarkUrlInput" value="https://" style="
-                width: 100%; padding: 12px; border: 2px solid ${inputBorder}; 
-                border-radius: 6px; font-size: 14px; box-sizing: border-box;
-                background: ${inputBg}; color: ${textColor};
-                transition: border-color 0.2s ease;
-            " placeholder="https://example.com">
-        </div>
-        <div style="margin: 15px 0;">
-            <label style="display: block; margin-bottom: 8px; color: ${textColor}; font-weight: 500;">Description (optional, max 55 chars):</label>
-            <textarea id="bookmarkDescInput" maxlength="55" style="
-                width: 100%; padding: 12px; border: 2px solid ${inputBorder}; 
-                border-radius: 6px; font-size: 14px; box-sizing: border-box;
-                background: ${inputBg}; color: ${textColor}; resize: vertical;
-                min-height: 80px; transition: border-color 0.2s ease;
-            " placeholder="Enter description (max 55 characters)"></textarea>
-        </div>
-        <div style="margin-top: 25px; text-align: right;">
-            <button id="cancelCreateBookmark" style="
-                margin-right: 12px; padding: 10px 20px; background: ${cancelBg}; 
-                color: ${cancelTextColor}; border: 1px solid ${isDarkMode ? "#666" : "#ccc"}; 
-                border-radius: 6px; cursor: pointer; font-size: 14px;
-                transition: all 0.2s ease;
-            ">Cancel</button>
-            <button id="saveCreateBookmark" style="
-                padding: 10px 20px; background: #4CAF50; color: white; 
-                border: none; border-radius: 6px; cursor: pointer; font-size: 14px;
-                transition: all 0.2s ease;
-            ">Create</button>
-        </div>
-    `;
-
-  // Lägg till CSS animation (kolla om den redan finns)
-  if (!document.querySelector("style[data-dialog-animation]")) {
-    const style = document.createElement("style");
-    style.setAttribute("data-dialog-animation", "true");
-    style.textContent = `
-            @keyframes fadeIn {
-                from { opacity: 0; transform: scale(0.9); }
-                to { opacity: 1; transform: scale(1); }
-            }
-        `;
-    document.head.appendChild(style);
-  }
-
-  overlay.appendChild(dialog);
-  document.body.appendChild(overlay);
-
-  // Hämta input element
-  const titleInput = dialog.querySelector("#bookmarkTitleInput");
-  const urlInput = dialog.querySelector("#bookmarkUrlInput");
-  const descInput = dialog.querySelector("#bookmarkDescInput");
-  const cancelBtn = dialog.querySelector("#cancelCreateBookmark");
-  const saveBtn = dialog.querySelector("#saveCreateBookmark");
-
-  // Fokusera på title input
-  setTimeout(() => {
-    titleInput.focus();
-  }, 100);
-
-  // Lägg till hover effects
-  cancelBtn.addEventListener("mouseenter", () => {
-    cancelBtn.style.background = isDarkMode ? "#555" : "#e0e0e0";
-  });
-  cancelBtn.addEventListener("mouseleave", () => {
-    cancelBtn.style.background = cancelBg;
+  const { section, closeModal } = createStandardModal({
+    title: "Create Bookmark",
+    contentClass: "bookmark-modal-content",
   });
 
-  saveBtn.addEventListener("mouseenter", () => {
-    saveBtn.style.background = "#45a049";
+  const { breadcrumb, bookmarkSpan } = createModalBreadcrumb({
+    space: getPrimarySpaceForCollection(collection),
+    collection: collection.name || "",
+    bookmark: "New bookmark",
   });
-  saveBtn.addEventListener("mouseleave", () => {
-    saveBtn.style.background = "#4CAF50";
+  section.appendChild(breadcrumb);
+
+  // Title field
+  const titleGroup = document.createElement("div");
+  titleGroup.className = "form-group";
+  const titleLabel = document.createElement("label");
+  titleLabel.className = "form-label";
+  titleLabel.setAttribute("for", "bookmarkTitleInput");
+  titleLabel.textContent = "Title";
+  const titleInput = document.createElement("input");
+  titleInput.type = "text";
+  titleInput.id = "bookmarkTitleInput";
+  titleInput.className = "form-input";
+  titleInput.placeholder = "Bookmark title...";
+  titleGroup.appendChild(titleLabel);
+  titleGroup.appendChild(titleInput);
+
+  // URL field
+  const urlGroup = document.createElement("div");
+  urlGroup.className = "form-group";
+  const urlLabel = document.createElement("label");
+  urlLabel.className = "form-label";
+  urlLabel.setAttribute("for", "bookmarkUrlInput");
+  urlLabel.textContent = "URL";
+  const urlInput = document.createElement("input");
+  urlInput.type = "url";
+  urlInput.id = "bookmarkUrlInput";
+  urlInput.className = "form-input";
+  urlInput.value = "https://";
+  urlInput.placeholder = "https://example.com";
+  urlGroup.appendChild(urlLabel);
+  urlGroup.appendChild(urlInput);
+
+  // Description field
+  const descGroup = document.createElement("div");
+  descGroup.className = "form-group";
+  const descLabelRow = document.createElement("div");
+  descLabelRow.className = "form-label-row";
+  const descLabel = document.createElement("label");
+  descLabel.className = "form-label";
+  descLabel.setAttribute("for", "bookmarkDescInput");
+  descLabel.textContent = "Description (optional)";
+  const charCount = document.createElement("span");
+  charCount.className = "form-char-count";
+  charCount.textContent = "0/55";
+  descLabelRow.appendChild(descLabel);
+  descLabelRow.appendChild(charCount);
+
+  const descInput = document.createElement("textarea");
+  descInput.id = "bookmarkDescInput";
+  descInput.className = "form-input form-textarea";
+  descInput.maxLength = 55;
+  descInput.placeholder = "Short description (max 55 characters)...";
+  descGroup.appendChild(descLabelRow);
+  descGroup.appendChild(descInput);
+
+  section.appendChild(titleGroup);
+  section.appendChild(urlGroup);
+  section.appendChild(descGroup);
+
+  const actions = document.createElement("div");
+  actions.className = "add-collection-actions";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn btn-secondary";
+  cancelBtn.textContent = "Cancel";
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "btn btn-primary";
+  saveBtn.textContent = "Create";
+
+  actions.appendChild(cancelBtn);
+  actions.appendChild(saveBtn);
+  section.appendChild(actions);
+
+  titleInput.addEventListener("input", () => {
+    titleInput.classList.remove("input-error");
+    if (bookmarkSpan) {
+      bookmarkSpan.textContent = titleInput.value.trim() || "New bookmark";
+    }
   });
 
-  // Focus effects för inputs
-  [titleInput, urlInput, descInput].forEach((input) => {
-    input.addEventListener("focus", () => {
-      input.style.borderColor = "#4CAF50";
-    });
-    input.addEventListener("blur", () => {
-      input.style.borderColor = inputBorder;
-    });
+  urlInput.addEventListener("input", () => {
+    urlInput.classList.remove("input-error");
   });
 
-  // Event handlers
-  function closeDialog() {
-    document.body.removeChild(overlay);
-  }
+  descInput.addEventListener("input", () => {
+    charCount.textContent = `${descInput.value.length}/55`;
+  });
 
   async function saveBookmark() {
     const newTitle = titleInput.value.trim();
-    const newUrl = urlInput.value.trim();
+    const newUrl = normalizeUrl(urlInput.value);
     const newDescription = descInput.value.trim();
 
     if (!newTitle || !newUrl) {
-      // Highlighta fält som saknas
       if (!newTitle) {
-        titleInput.style.borderColor = "#f44336";
+        titleInput.classList.add("input-error");
         titleInput.focus();
-      } else if (!newUrl) {
-        urlInput.style.borderColor = "#f44336";
+      } else {
+        urlInput.classList.add("input-error");
         urlInput.focus();
       }
       return;
     }
 
-    // Visa loading state
     saveBtn.textContent = "Creating...";
     saveBtn.disabled = true;
-    saveBtn.style.background = "#666";
 
     try {
-      // Hämta favicon
       const icon = await getFavicon(newUrl);
-
-      // Skapa nytt bookmark
+      const currentCollection = findCollection(collectionId);
       const newBookmark = {
         id: generateUUID(),
+        parentCollection: collectionId,
         title: newTitle,
         url: newUrl,
         description: newDescription,
         icon: icon,
         lastModified: Date.now(),
         deleted: false,
-        position: collection.bookmarks.length,
+        position: currentCollection.bookmarks.length,
       };
 
-      collection.bookmarks.push(newBookmark);
-      collection.lastModified = Date.now();
+      currentCollection.bookmarks.push(newBookmark);
       saveToLocalStorage();
       renderCollections();
-      closeDialog();
+      closeModal();
     } catch (error) {
       console.error("Error creating bookmark:", error);
       saveBtn.textContent = "Create";
       saveBtn.disabled = false;
-      saveBtn.style.background = "#4CAF50";
-
-      // Visa error på URL fältet
-      urlInput.style.borderColor = "#f44336";
+      urlInput.classList.add("input-error");
       urlInput.focus();
       handleBookmarkError(error);
     }
   }
 
-  // Button events
-  cancelBtn.addEventListener("click", closeDialog);
+  cancelBtn.addEventListener("click", closeModal);
   saveBtn.addEventListener("click", saveBookmark);
 
-  // Keyboard shortcuts
-  dialog.addEventListener("keydown", (e) => {
+  [titleInput, urlInput].forEach((el) => {
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveBookmark();
+      }
+    });
+  });
+
+  descInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       saveBookmark();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      closeDialog();
     }
   });
 
-  // Click outside to close
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) {
-      closeDialog();
-    }
-  });
+  setTimeout(() => {
+    titleInput.focus();
+  }, 50);
 }
 
 function handleBookmarkError(error) {
   console.error("Bookmark Error:", error);
   const errorMessage = error.message || "An unknown error occurred";
 
-  // Visa felmeddelande i UI
   const errorDiv = document.createElement("div");
   errorDiv.className = "error-message";
   errorDiv.textContent = `Error: ${errorMessage}`;
@@ -2878,166 +3334,137 @@ async function editBookmark(collectionId, bookmarkId) {
   const bookmark = collection.bookmarks.find((b) => b.id === bookmarkId);
   if (!bookmark) return;
 
-  // Kontrollera om dark mode är aktivt
-  const isDarkMode = document.body.classList.contains("dark-mode");
-  const dialogBg = isDarkMode ? "#2a2a2a" : "white";
-  const textColor = isDarkMode ? "#e0e0e0" : "#333";
-  const inputBg = isDarkMode ? "#3a3a3a" : "white";
-  const inputBorder = isDarkMode ? "#555" : "#ccc";
-  const cancelBg = isDarkMode ? "#444" : "#f0f0f0";
-  const cancelTextColor = isDarkMode ? "#e0e0e0" : "#333";
-
-  // Skapa overlay
-  const overlay = document.createElement("div");
-  overlay.style.cssText = `
-        position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
-        background: rgba(0,0,0,0.5); z-index: 9999; display: flex; 
-        align-items: center; justify-content: center;
-    `;
-
-  // Skapa dialog
-  const dialog = document.createElement("div");
-  dialog.style.cssText = `
-        background: ${dialogBg}; color: ${textColor}; padding: 25px; border-radius: 12px; 
-        box-shadow: 0 8px 32px rgba(0,0,0,0.3); min-width: 400px; max-width: 600px;
-        border: 1px solid ${isDarkMode ? "#555" : "#ddd"};
-        backdrop-filter: blur(10px); animation: fadeIn 0.2s ease;
-    `;
-
-  dialog.innerHTML = `
-        <h3 style="color: ${textColor}; margin-top: 0; margin-bottom: 20px; font-size: 18px;">Edit Bookmark</h3>
-        <div style="margin: 15px 0;">
-            <label style="display: block; margin-bottom: 8px; color: ${textColor}; font-weight: 500;">Title:</label>
-            <input type="text" id="bookmarkTitleInput" value="${bookmark.title || ""}" style="
-                width: 100%; padding: 12px; border: 2px solid ${inputBorder}; 
-                border-radius: 6px; font-size: 14px; box-sizing: border-box;
-                background: ${inputBg}; color: ${textColor};
-                transition: border-color 0.2s ease;
-            " placeholder="Enter bookmark title">
-        </div>
-        <div style="margin: 15px 0;">
-            <label style="display: block; margin-bottom: 8px; color: ${textColor}; font-weight: 500;">URL:</label>
-            <input type="url" id="bookmarkUrlInput" value="${bookmark.url || ""}" style="
-                width: 100%; padding: 12px; border: 2px solid ${inputBorder}; 
-                border-radius: 6px; font-size: 14px; box-sizing: border-box;
-                background: ${inputBg}; color: ${textColor};
-                transition: border-color 0.2s ease;
-            " placeholder="https://example.com">
-        </div>
-        <div style="margin: 15px 0;">
-            <label style="display: block; margin-bottom: 8px; color: ${textColor}; font-weight: 500;">Description (optional, max 55 chars):</label>
-            <textarea id="bookmarkDescInput" maxlength="55" style="
-                width: 100%; padding: 12px; border: 2px solid ${inputBorder}; 
-                border-radius: 6px; font-size: 14px; box-sizing: border-box;
-                background: ${inputBg}; color: ${textColor}; resize: vertical;
-                min-height: 80px; transition: border-color 0.2s ease;
-            " placeholder="Enter description (max 55 characters)">${bookmark.description || ""}</textarea>
-        </div>
-        <div style="margin-top: 25px; text-align: right;">
-            <button id="cancelEditBookmark" style="
-                margin-right: 12px; padding: 10px 20px; background: ${cancelBg}; 
-                color: ${cancelTextColor}; border: 1px solid ${isDarkMode ? "#666" : "#ccc"}; 
-                border-radius: 6px; cursor: pointer; font-size: 14px;
-                transition: all 0.2s ease;
-            ">Cancel</button>
-            <button id="saveEditBookmark" style="
-                padding: 10px 20px; background: #4CAF50; color: white; 
-                border: none; border-radius: 6px; cursor: pointer; font-size: 14px;
-                transition: all 0.2s ease;
-            ">Save</button>
-        </div>
-    `;
-
-  // Lägg till CSS animation (kolla om den redan finns)
-  if (!document.querySelector("style[data-dialog-animation]")) {
-    const style = document.createElement("style");
-    style.setAttribute("data-dialog-animation", "true");
-    style.textContent = `
-            @keyframes fadeIn {
-                from { opacity: 0; transform: scale(0.9); }
-                to { opacity: 1; transform: scale(1); }
-            }
-        `;
-    document.head.appendChild(style);
-  }
-
-  overlay.appendChild(dialog);
-  document.body.appendChild(overlay);
-
-  // Hämta input element
-  const titleInput = dialog.querySelector("#bookmarkTitleInput");
-  const urlInput = dialog.querySelector("#bookmarkUrlInput");
-  const descInput = dialog.querySelector("#bookmarkDescInput");
-  const cancelBtn = dialog.querySelector("#cancelEditBookmark");
-  const saveBtn = dialog.querySelector("#saveEditBookmark");
-
-  // Fokusera på title input och markera text
-  setTimeout(() => {
-    titleInput.focus();
-    titleInput.select();
-  }, 100);
-
-  // Lägg till hover effects
-  cancelBtn.addEventListener("mouseenter", () => {
-    cancelBtn.style.background = isDarkMode ? "#555" : "#e0e0e0";
-  });
-  cancelBtn.addEventListener("mouseleave", () => {
-    cancelBtn.style.background = cancelBg;
+  const { section, closeModal } = createStandardModal({
+    title: "Edit Bookmark",
+    contentClass: "bookmark-modal-content",
   });
 
-  saveBtn.addEventListener("mouseenter", () => {
-    saveBtn.style.background = "#45a049";
+  const { breadcrumb, bookmarkSpan } = createModalBreadcrumb({
+    space: getPrimarySpaceForCollection(collection),
+    collection: collection.name || "",
+    bookmark: bookmark.title || "",
   });
-  saveBtn.addEventListener("mouseleave", () => {
-    saveBtn.style.background = "#4CAF50";
+  section.appendChild(breadcrumb);
+
+  // Title field
+  const titleGroup = document.createElement("div");
+  titleGroup.className = "form-group";
+  const titleLabel = document.createElement("label");
+  titleLabel.className = "form-label";
+  titleLabel.setAttribute("for", "bookmarkTitleInput");
+  titleLabel.textContent = "Title";
+  const titleInput = document.createElement("input");
+  titleInput.type = "text";
+  titleInput.id = "bookmarkTitleInput";
+  titleInput.className = "form-input";
+  titleInput.value = bookmark.title || "";
+  titleInput.placeholder = "Bookmark title...";
+  titleGroup.appendChild(titleLabel);
+  titleGroup.appendChild(titleInput);
+
+  // URL field
+  const urlGroup = document.createElement("div");
+  urlGroup.className = "form-group";
+  const urlLabel = document.createElement("label");
+  urlLabel.className = "form-label";
+  urlLabel.setAttribute("for", "bookmarkUrlInput");
+  urlLabel.textContent = "URL";
+  const urlInput = document.createElement("input");
+  urlInput.type = "url";
+  urlInput.id = "bookmarkUrlInput";
+  urlInput.className = "form-input";
+  urlInput.value = bookmark.url || "";
+  urlInput.placeholder = "https://example.com";
+  urlGroup.appendChild(urlLabel);
+  urlGroup.appendChild(urlInput);
+
+  // Description field
+  const initialDesc = bookmark.description || "";
+  const descGroup = document.createElement("div");
+  descGroup.className = "form-group";
+  const descLabelRow = document.createElement("div");
+  descLabelRow.className = "form-label-row";
+  const descLabel = document.createElement("label");
+  descLabel.className = "form-label";
+  descLabel.setAttribute("for", "bookmarkDescInput");
+  descLabel.textContent = "Description (optional)";
+  const charCount = document.createElement("span");
+  charCount.className = "form-char-count";
+  charCount.textContent = `${initialDesc.length}/55`;
+  descLabelRow.appendChild(descLabel);
+  descLabelRow.appendChild(charCount);
+
+  const descInput = document.createElement("textarea");
+  descInput.id = "bookmarkDescInput";
+  descInput.className = "form-input form-textarea";
+  descInput.maxLength = 55;
+  descInput.value = initialDesc;
+  descInput.placeholder = "Short description (max 55 characters)...";
+  descGroup.appendChild(descLabelRow);
+  descGroup.appendChild(descInput);
+
+  section.appendChild(titleGroup);
+  section.appendChild(urlGroup);
+  section.appendChild(descGroup);
+
+  const actions = document.createElement("div");
+  actions.className = "add-collection-actions";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn btn-secondary";
+  cancelBtn.textContent = "Cancel";
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "btn btn-primary";
+  saveBtn.textContent = "Save";
+
+  actions.appendChild(cancelBtn);
+  actions.appendChild(saveBtn);
+  section.appendChild(actions);
+
+  titleInput.addEventListener("input", () => {
+    titleInput.classList.remove("input-error");
+    if (bookmarkSpan) {
+      bookmarkSpan.textContent = titleInput.value.trim() || bookmark.title || "";
+    }
   });
 
-  // Focus effects för inputs
-  [titleInput, urlInput, descInput].forEach((input) => {
-    input.addEventListener("focus", () => {
-      input.style.borderColor = "#4CAF50";
-    });
-    input.addEventListener("blur", () => {
-      input.style.borderColor = inputBorder;
-    });
+  urlInput.addEventListener("input", () => {
+    urlInput.classList.remove("input-error");
   });
 
-  // Event handlers
-  function closeDialog() {
-    document.body.removeChild(overlay);
-  }
+  descInput.addEventListener("input", () => {
+    charCount.textContent = `${descInput.value.length}/55`;
+  });
 
   async function saveBookmark() {
     const newTitle = titleInput.value.trim();
-    const newUrl = urlInput.value.trim();
+    const newUrl = normalizeUrl(urlInput.value);
     const newDescription = descInput.value.trim();
 
     if (!newTitle || !newUrl) {
-      // Highlighta fält som saknas
       if (!newTitle) {
-        titleInput.style.borderColor = "#f44336";
+        titleInput.classList.add("input-error");
         titleInput.focus();
-      } else if (!newUrl) {
-        urlInput.style.borderColor = "#f44336";
+      } else {
+        urlInput.classList.add("input-error");
         urlInput.focus();
       }
       return;
     }
 
-    // Visa loading state
     saveBtn.textContent = "Saving...";
     saveBtn.disabled = true;
-    saveBtn.style.background = "#666";
 
     try {
-      // Hämta favicon om URL har ändrats
       let newIcon = bookmark.icon;
       if (newUrl !== bookmark.url) {
         newIcon = await getFavicon(newUrl);
       }
 
-      // Uppdatera bookmark
-      Object.assign(bookmark, {
+      Object.assign(findBookmark(bookmarkId), {
         title: newTitle,
         url: newUrl,
         description: newDescription,
@@ -3045,43 +3472,41 @@ async function editBookmark(collectionId, bookmarkId) {
         lastModified: Date.now(),
       });
 
-      collection.lastModified = Date.now();
       saveToLocalStorage();
       renderCollections();
-      closeDialog();
+      closeModal();
     } catch (error) {
       console.error("Error saving bookmark:", error);
       saveBtn.textContent = "Save";
       saveBtn.disabled = false;
-      saveBtn.style.background = "#4CAF50";
-
-      // Visa error på URL fältet
-      urlInput.style.borderColor = "#f44336";
+      urlInput.classList.add("input-error");
       urlInput.focus();
     }
   }
 
-  // Button events
-  cancelBtn.addEventListener("click", closeDialog);
+  cancelBtn.addEventListener("click", closeModal);
   saveBtn.addEventListener("click", saveBookmark);
 
-  // Keyboard shortcuts
-  dialog.addEventListener("keydown", (e) => {
+  [titleInput, urlInput].forEach((el) => {
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveBookmark();
+      }
+    });
+  });
+
+  descInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       saveBookmark();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      closeDialog();
     }
   });
 
-  // Click outside to close
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) {
-      closeDialog();
-    }
-  });
+  setTimeout(() => {
+    titleInput.focus();
+    titleInput.select();
+  }, 50);
 }
 
 // Uppdaterad funktion för att ta bort ett bokmärke
@@ -3094,169 +3519,87 @@ function deleteBookmark(collectionId, bookmarkId) {
   const bookmark = collection.bookmarks.find((b) => b.id === bookmarkId);
   if (!bookmark) return;
 
-  // Skapa bekräftelsedialog
   showDeleteConfirmation(
     "Delete Bookmark",
     `Are you sure you want to delete "${bookmark.title}"?`,
     "This action cannot be undone.",
     () => {
-      // Bekräftat - ta bort bookmark
-      bookmark.deleted = true;
-      bookmark.lastModified = Date.now();
-      collection.lastModified = Date.now();
+      const currentBookmark = findBookmark(bookmarkId);
+      currentBookmark.deleted = true;
+      currentBookmark.lastModified = Date.now();
       saveToLocalStorage();
       renderCollections();
+    },
+    {
+      space: getPrimarySpaceForCollection(collection),
+      collection: collection.name || "",
+      bookmark: bookmark.title || "",
     },
   );
 }
 
-function showDeleteConfirmation(title, message, subtitle, onConfirm) {
-  // Kontrollera om dark mode är aktivt
-  const isDarkMode = document.body.classList.contains("dark-mode");
-  const dialogBg = isDarkMode ? "#2a2a2a" : "white";
-  const textColor = isDarkMode ? "#e0e0e0" : "#333";
-  const subtitleColor = isDarkMode ? "#999" : "#666";
-  const cancelBg = isDarkMode ? "#444" : "#f0f0f0";
-  const cancelTextColor = isDarkMode ? "#e0e0e0" : "#333";
+function showDeleteConfirmation(
+  title,
+  message,
+  subtitle,
+  onConfirm,
+  breadcrumbConfig = null,
+  confirmLabel = "Delete",
+) {
+  const { section, closeModal } = createStandardModal({
+    title,
+  });
 
-  // Skapa overlay
-  const overlay = document.createElement("div");
-  overlay.style.cssText = `
-        position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
-        background: rgba(0,0,0,0.5); z-index: 9999; display: flex; 
-        align-items: center; justify-content: center;
-    `;
-
-  // Skapa dialog
-  const dialog = document.createElement("div");
-  dialog.style.cssText = `
-        background: ${dialogBg}; color: ${textColor}; padding: 25px; border-radius: 12px; 
-        box-shadow: 0 8px 32px rgba(0,0,0,0.3); min-width: 350px; max-width: 500px;
-        border: 1px solid ${isDarkMode ? "#555" : "#ddd"};
-        backdrop-filter: blur(10px); animation: fadeIn 0.2s ease;
-        text-align: center;
-    `;
-
-  dialog.innerHTML = `
-        <div style="margin-bottom: 20px;">
-            <div style="
-                width: 60px; height: 60px; margin: 0 auto 15px; 
-                background: #ff5722; border-radius: 50%; 
-                display: flex; align-items: center; justify-content: center;
-                font-size: 24px; color: white;
-            ">⚠️</div>
-            <h3 style="color: ${textColor}; margin: 0 0 10px 0; font-size: 18px;">${title}</h3>
-            <p style="color: ${textColor}; margin: 0 0 8px 0; font-size: 14px; line-height: 1.4;">${message}</p>
-            ${subtitle ? `<p style="color: ${subtitleColor}; margin: 0; font-size: 12px; font-style: italic;">${subtitle}</p>` : ""}
-        </div>
-        <div style="display: flex; gap: 12px; justify-content: center;">
-            <button id="cancelDelete" style="
-                padding: 10px 20px; background: ${cancelBg}; 
-                color: ${cancelTextColor}; border: 1px solid ${isDarkMode ? "#666" : "#ccc"}; 
-                border-radius: 6px; cursor: pointer; font-size: 14px;
-                transition: all 0.2s ease; min-width: 80px;
-            ">Cancel</button>
-            <button id="confirmDelete" style="
-                padding: 10px 20px; background: #f44336; color: white; 
-                border: none; border-radius: 6px; cursor: pointer; font-size: 14px;
-                transition: all 0.2s ease; min-width: 80px;
-            ">Delete</button>
-        </div>
-    `;
-
-  // Lägg till CSS animation om den inte redan finns
-  if (!document.querySelector("style[data-dialog-animation]")) {
-    const style = document.createElement("style");
-    style.setAttribute("data-dialog-animation", "true");
-    style.textContent = `
-            @keyframes fadeIn {
-                from { opacity: 0; transform: scale(0.9); }
-                to { opacity: 1; transform: scale(1); }
-            }
-        `;
-    document.head.appendChild(style);
+  if (breadcrumbConfig) {
+    const { breadcrumb } = createModalBreadcrumb(breadcrumbConfig);
+    section.appendChild(breadcrumb);
   }
 
-  overlay.appendChild(dialog);
-  document.body.appendChild(overlay);
+  const dangerBox = document.createElement("div");
+  dangerBox.className = "modal-danger-box";
 
-  // Hämta knappar
-  const cancelBtn = dialog.querySelector("#cancelDelete");
-  const confirmBtn = dialog.querySelector("#confirmDelete");
+  const msgEl = document.createElement("p");
+  msgEl.className = "modal-danger-message";
+  msgEl.textContent = message;
+  dangerBox.appendChild(msgEl);
 
-  // Fokusera på Cancel-knappen (säkrare standard)
-  setTimeout(() => {
-    cancelBtn.focus();
-  }, 100);
-
-  // Hover effects
-  cancelBtn.addEventListener("mouseenter", () => {
-    cancelBtn.style.background = isDarkMode ? "#555" : "#e0e0e0";
-  });
-  cancelBtn.addEventListener("mouseleave", () => {
-    cancelBtn.style.background = cancelBg;
-  });
-
-  confirmBtn.addEventListener("mouseenter", () => {
-    confirmBtn.style.background = "#d32f2f";
-  });
-  confirmBtn.addEventListener("mouseleave", () => {
-    confirmBtn.style.background = "#f44336";
-  });
-
-  // Event handlers
-  function closeDialog() {
-    document.body.removeChild(overlay);
+  if (subtitle) {
+    const subEl = document.createElement("p");
+    subEl.className = "modal-danger-subtitle";
+    subEl.textContent = subtitle;
+    dangerBox.appendChild(subEl);
   }
+
+  section.appendChild(dangerBox);
+
+  const actions = document.createElement("div");
+  actions.className = "add-collection-actions";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn btn-secondary";
+  cancelBtn.textContent = "Cancel";
+
+  const confirmBtn = document.createElement("button");
+  confirmBtn.type = "button";
+  confirmBtn.className = "btn btn-danger";
+  confirmBtn.textContent = confirmLabel;
+
+  actions.appendChild(cancelBtn);
+  actions.appendChild(confirmBtn);
+  section.appendChild(actions);
 
   function handleConfirm() {
-    closeDialog();
+    closeModal();
     if (onConfirm) onConfirm();
   }
 
-  // Button events
-  cancelBtn.addEventListener("click", closeDialog);
+  cancelBtn.addEventListener("click", closeModal);
   confirmBtn.addEventListener("click", handleConfirm);
 
-  // Keyboard shortcuts
-  dialog.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      // Bekräfta bara om Delete-knappen har fokus
-      if (document.activeElement === confirmBtn) {
-        handleConfirm();
-      } else {
-        closeDialog();
-      }
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      closeDialog();
-    }
-  });
-
-  // Click outside to close
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) {
-      closeDialog();
-    }
-  });
-}
-
-// Uppdaterad openBookmark funktion
-function openBookmark(collectionId, bookmarkId) {
-  const collection = bookmarkManagerData.collections.find(
-    (c) => c.id === collectionId,
-  );
-  if (collection) {
-    const bookmark = collection.bookmarks.find((b) => b.id === bookmarkId);
-    if (bookmark) {
-      if (bookmarkManagerData.openInNewTab) {
-        window.open(bookmark.url, "_blank");
-      } else {
-        window.location.href = bookmark.url;
-      }
-    }
-  }
+  setTimeout(() => {
+    cancelBtn.focus();
+  }, 50);
 }
 
 function launchCollection(collectionId) {
@@ -3266,7 +3609,8 @@ function launchCollection(collectionId) {
   if (collection) {
     const urls = collection.bookmarks
       .filter((b) => !b.deleted)
-      .map((bookmark) => bookmark.url);
+      .map((bookmark) => normalizeUrl(bookmark.url))
+      .filter(Boolean);
     const extensionId = extId; // Ersätt med ditt extension-ID
 
     chrome.runtime.sendMessage(
@@ -3295,29 +3639,44 @@ function launchCollection(collectionId) {
   }
 }
 
-function moveCollection(collectionId, direction) {
-  const currentIndex = bookmarkManagerData.collections.findIndex(
-    (c) => c.id === collectionId,
+// The order has its own date. Changing lastModified here would make every item look edited,
+// and the next sync would undo renames and deletions made on other computers.
+function renumberPositions(items) {
+  const now = Date.now();
+  items.forEach((item, index) => {
+    item.position = index;
+    item.positionModified = now;
+  });
+}
+
+// Puts an item right before another one, or last when there is no other one
+function placeItem(items, item, nextId) {
+  const others = items.filter((other) => other !== item);
+  // Deleted ones are not on screen: they go last
+  others.sort(
+    (a, b) => a.deleted - b.deleted || (a.position || 0) - (b.position || 0),
   );
-  if (currentIndex === -1) return;
+  let index = others.findIndex((other) =>
+    nextId ? other.id === nextId : other.deleted,
+  );
+  if (index === -1) index = others.length;
+  others.splice(index, 0, item);
+  renumberPositions(others);
+  return others;
+}
 
-  const newIndex = currentIndex + direction;
-  if (newIndex >= 0 && newIndex < bookmarkManagerData.collections.length) {
-    const [movedCollection] = bookmarkManagerData.collections.splice(
-      currentIndex,
-      1,
-    );
-    bookmarkManagerData.collections.splice(newIndex, 0, movedCollection);
+function moveCollection(collectionId, direction) {
+  const visible = getVisibleCollections();
+  const index = visible.findIndex((c) => c.id === collectionId);
+  if (index === -1 || !visible[index + direction]) return;
 
-    // Uppdatera positioner och timestamps för alla påverkade collections
-    bookmarkManagerData.collections.forEach((collection, index) => {
-      collection.position = index;
-      collection.lastModified = Date.now();
-    });
-
-    renderCollections();
-    saveToLocalStorage();
-  }
+  bookmarkManagerData.collections = placeItem(
+    bookmarkManagerData.collections,
+    visible[index],
+    visible[direction < 0 ? index - 1 : index + 2]?.id,
+  );
+  saveToLocalStorage();
+  renderCollections();
 }
 
 // Uppdaterad dragStartCollection funktion
@@ -3363,7 +3722,28 @@ function dragStartBookmark(e) {
   };
   setTimeout(() => bookmarkElement.classList.add("dragging"), 0);
   e.dataTransfer.effectAllowed = "move";
-  e.dataTransfer.setData("text/plain", "bookmark");
+}
+
+// Shows where the dragged item will land
+function showPlaceholder(parent, nextElement) {
+  if (!placeholder) {
+    placeholder = document.createElement("div");
+    placeholder.className = "placeholder";
+  }
+  if (draggedItem.type === "bookmark") {
+    placeholder.style.height = `${draggedItem.element.offsetHeight}px`;
+  }
+  parent.insertBefore(placeholder, nextElement);
+}
+
+// The element that comes right after the placeholder, not counting the dragged one
+function getElementAfterPlaceholder(parent, selector) {
+  if (placeholder?.parentNode !== parent) return undefined;
+  let next = placeholder.nextElementSibling;
+  while (next && (next === draggedItem.element || !next.matches(selector))) {
+    next = next.nextElementSibling;
+  }
+  return next;
 }
 
 // Uppdaterad dragEnd funktion
@@ -3371,16 +3751,16 @@ function dragEnd(e) {
   if (draggedItem && draggedItem.element) {
     draggedItem.element.classList.remove("dragging");
   }
-  if (placeholder && placeholder.parentNode) {
-    placeholder.parentNode.removeChild(placeholder);
-    placeholder = null;
-  }
+  placeholder?.remove();
+  placeholder = null;
 
   // Dölj space drop-zones
   hideSpaceDropZones();
 
-  draggedItem = null;
-  console.log("Drag ended, draggedItem reset");
+  if (draggedItem) {
+    draggedItem = null;
+    fetchChromeTabs(); // the list waits while something is being dragged
+  }
 }
 
 // Uppdaterad dragOverCollection funktion
@@ -3427,7 +3807,7 @@ function dragOverCollection(e) {
     const offset = mouseY - centerY;
 
     // Uppdatera closest om vi hittar en collection som är närmare
-    if (offset < 0 && offset > closestOffset) {
+    if (offset <= 0 && offset > closestOffset) {
       closestOffset = offset;
       closestCollection = collection;
       shouldPlaceBefore = true;
@@ -3438,29 +3818,12 @@ function dragOverCollection(e) {
     }
   });
 
-  // Ta bort existerande placeholder
-  if (placeholder) {
-    placeholder.remove();
-  }
+  if (!closestCollection) return; // it is the only one
 
-  // Skapa ny placeholder
-  if (!placeholder) {
-    placeholder = document.createElement("div");
-    placeholder.className = "placeholder";
-  }
-
-  // Placera placeholder på rätt plats
-  if (!closestCollection) {
-    // Om ingen närmare collection hittades, lägg till sist
-    collectionsContainer.appendChild(placeholder);
-  } else if (shouldPlaceBefore) {
-    closestCollection.parentNode.insertBefore(placeholder, closestCollection);
-  } else {
-    closestCollection.parentNode.insertBefore(
-      placeholder,
-      closestCollection.nextSibling,
-    );
-  }
+  showPlaceholder(
+    collectionsContainer,
+    shouldPlaceBefore ? closestCollection : closestCollection.nextSibling,
+  );
 }
 
 // Uppdaterad dropCollection funktion
@@ -3471,79 +3834,19 @@ function dropCollection(e) {
     return;
   }
 
-  const droppedCollectionId = draggedItem.collectionId;
-  const collections = bookmarkManagerData.collections;
-  const droppedIndex = collections.findIndex(
-    (c) => c.id === droppedCollectionId,
-  );
-
-  if (droppedIndex === -1) {
-    console.warn("Invalid collection index:", droppedIndex);
-    return;
+  const next = getElementAfterPlaceholder(this, ".collection");
+  const collection = findCollection(draggedItem.collectionId);
+  if (collection && next !== undefined) {
+    bookmarkManagerData.collections = placeItem(
+      bookmarkManagerData.collections,
+      collection,
+      next?.dataset.collectionId,
+    );
+    saveToLocalStorage();
   }
 
-  // Ta bort collection från sin nuvarande position
-  const [movedCollection] = collections.splice(droppedIndex, 1);
-
-  // Hitta den nya positionen baserat på placeholder
-  if (placeholder && placeholder.parentNode) {
-    const allCollections = Array.from(document.querySelectorAll(".collection"));
-    const placeholderIndex = Array.from(placeholder.parentNode.children)
-      .filter((el) => el.classList.contains("collection") || el === placeholder)
-      .indexOf(placeholder);
-
-    // Justera index om den dragna collection var före placeholder
-    const adjustedIndex =
-      placeholderIndex < droppedIndex ? placeholderIndex : placeholderIndex - 1;
-
-    // Sätt in collection på den nya positionen
-    collections.splice(adjustedIndex, 0, movedCollection);
-    movedCollection.lastModified = Date.now();
-  } else {
-    // Om ingen placeholder hittas, lägg till sist
-    collections.push(movedCollection);
-    movedCollection.lastModified = Date.now();
-  }
-
-  // Rensa upp och rendera om
-  if (placeholder && placeholder.parentNode) {
-    placeholder.parentNode.removeChild(placeholder);
-  }
-  placeholder = null;
-  draggedItem = null;
-
-  bookmarkManagerData.collections.forEach((collection, index) => {
-    collection.position = index;
-    collection.lastModified = Date.now();
-  });
-
-  saveToLocalStorage();
+  dragEnd();
   renderCollections();
-}
-
-// Lägg även till denna hjälpfunktion för att förhindra drop på empty message
-function addEmptyMessageListeners(emptyMessage) {
-  emptyMessage.addEventListener("dragover", (e) => {
-    // Förhindra drop på empty message för collections
-    if (draggedItem && draggedItem.type === "collection") {
-      e.preventDefault();
-      e.stopPropagation();
-      emptyMessage.style.backgroundColor = "#ffebee"; // Visuell indikation att drop inte är tillåtet
-    }
-  });
-
-  emptyMessage.addEventListener("dragleave", (e) => {
-    emptyMessage.style.backgroundColor = ""; // Återställ style
-  });
-
-  emptyMessage.addEventListener("drop", (e) => {
-    if (draggedItem && draggedItem.type === "collection") {
-      e.preventDefault();
-      e.stopPropagation();
-      console.warn("Prevented drop of collection on empty message");
-      return;
-    }
-  });
 }
 
 function dragOverBookmarkContainer(e) {
@@ -3558,142 +3861,34 @@ function dragOverBookmarkContainer(e) {
   ) {
     this.classList.add("drag-over");
   }
+  // Over the free area of a collection: it goes last
+  if (draggedItem?.type === "bookmark" && placeholder?.parentNode !== this) {
+    showPlaceholder(this, null);
+  }
 }
 
 function dragLeaveBookmarkContainer(e) {
   this.classList.remove("drag-over");
 }
 
-// Uppdaterad dragOverBookmark funktion
-// Uppdaterad dragOverBookmark med bättre hantering av direktöverlappning
 function dragOverBookmark(e) {
   if (!draggedItem) return;
-
-  // Låt Chrome Groups och Windows bubbla vidare till rätt handler
-  if (
-    draggedItem.type === "chromeTabGroup" ||
-    draggedItem.type === "chromeWindow" ||
-    draggedItem.type === "chromeTab"
-  ) {
-    e.preventDefault(); // Tillåt drop av tab-grupper
-    return;
-  }
-
+  e.preventDefault();
   if (draggedItem.type !== "bookmark") return;
 
-  e.preventDefault();
-  e.dataTransfer.dropEffect = "move";
-
-  const targetBookmark = this;
-  const rect = targetBookmark.getBoundingClientRect();
-  const yOffset = e.clientY - rect.top;
-  const isBefore = yOffset < rect.height / 2;
-
-  const container = targetBookmark.parentElement;
-  const allBookmarks = Array.from(container.children).filter((el) =>
-    el.classList.contains("bookmark"),
-  );
-  const targetIndex = allBookmarks.indexOf(targetBookmark);
-
-  // Ta bort befintlig placeholder
-  if (placeholder && placeholder.parentNode === container) {
-    container.removeChild(placeholder);
-  }
-
-  // Skapa ny placeholder om det behövs
-  if (!placeholder) {
-    placeholder = document.createElement("div");
-    placeholder.className = "placeholder";
-    placeholder.style.height = `${rect.height}px`;
-  }
-
-  // Bestäm placering
-  const insertPosition = isBefore ? targetIndex : targetIndex + 1;
-
-  // Förhindra att placera i samma position
-  if (allBookmarks[insertPosition] === draggedItem.element) return;
-
-  container.insertBefore(placeholder, allBookmarks[insertPosition] || null);
+  // The cards are side by side, so the half of the card the pointer is on decides
+  const rect = this.getBoundingClientRect();
+  const isBefore = e.clientX < rect.left + rect.width / 2;
+  showPlaceholder(this.parentElement, isBefore ? this : this.nextSibling);
 }
-
-// Förbättrad dropBookmark som hanterar direktöverlappning
-function dropBookmark(e) {
-  e.preventDefault();
-
-  if (!draggedItem || draggedItem.type !== "bookmark") return;
-
-  const targetCollection = this.closest(".collection");
-  const fromCollectionId = draggedItem.collectionId;
-  const toCollectionId = targetCollection.dataset.collectionId;
-
-  const fromCollection = bookmarkManagerData.collections.find(
-    (c) => c.id === fromCollectionId,
-  );
-  const toCollection = bookmarkManagerData.collections.find(
-    (c) => c.id === toCollectionId,
-  );
-
-  if (!fromCollection || !toCollection) return;
-
-  const bookmarkIndex = fromCollection.bookmarks.findIndex(
-    (b) => b.id === draggedItem.bookmarkId,
-  );
-  if (bookmarkIndex === -1) return;
-
-  const [movedBookmark] = fromCollection.bookmarks.splice(bookmarkIndex, 1);
-  const container = this.parentElement;
-  const allBookmarks = Array.from(container.children).filter((el) =>
-    el.classList.contains("bookmark"),
-  );
-
-  // Hämta insert-position baserat på placeholder eller musposition
-  let dropIndex = Array.from(container.children).indexOf(placeholder);
-
-  // Fallback: Beräkna position baserat på muskoordinater
-  if (dropIndex === -1) {
-    const containerRect = container.getBoundingClientRect();
-    const yPos = e.clientY - containerRect.top;
-    dropIndex = Math.floor(
-      (yPos / containerRect.height) * toCollection.bookmarks.length,
-    );
-  }
-
-  // Begränsa index till giltigt intervall
-  dropIndex = Math.max(0, Math.min(dropIndex, toCollection.bookmarks.length));
-
-  // Uppdatera positioner
-  movedBookmark.parentCollection = toCollectionId;
-  movedBookmark.lastModified = Date.now();
-
-  toCollection.bookmarks.splice(dropIndex, 0, movedBookmark);
-  toCollection.lastModified = Date.now();
-
-  // Uppdatera alla positioner
-  toCollection.bookmarks.forEach((bookmark, index) => {
-    bookmark.position = index;
-  });
-
-  // Rensa placeholder
-  if (placeholder && placeholder.parentNode) {
-    placeholder.parentNode.removeChild(placeholder);
-    placeholder = null;
-  }
-
-  renderCollections();
-  saveToLocalStorage();
-  draggedItem = null;
-}
-
-// Updated dropBookmark function with proper position recalculation
 
 // Uppdaterad dropBookmarkContainer funktion
 function dropBookmarkContainer(e) {
   e.preventDefault();
   this.classList.remove("drag-over");
-  // Hämta vår egen sida för att kunna jämföra
-  const selfUrl = chrome.runtime.getURL("bm.html");
 
-  if (draggedItem) {
+  // A collection being moved is handled by dropCollection
+  if (draggedItem && draggedItem.type !== "collection") {
     const collectionElement = this.closest(".collection");
     const collectionId = collectionElement.dataset.collectionId;
     const collection = bookmarkManagerData.collections.find(
@@ -3701,12 +3896,12 @@ function dropBookmarkContainer(e) {
     );
     if (!collection) return;
 
-    if (draggedItem.type === "chromeTabGroup") {
-      // Importera tabbar från Chrome Group som bokmärken
-      let tabsArray = draggedItem.data.tabs || [];
-      tabsArray.forEach((tab) => {
-        // Hoppa över om fliken är vår egen sida
-        if (tab.url === selfUrl) return;
+    if (
+      draggedItem.type === "chromeTabGroup" ||
+      draggedItem.type === "chromeWindow"
+    ) {
+      const tabsToSave = (draggedItem.data.tabs || []).filter(isSavableTab);
+      tabsToSave.forEach((tab) => {
         const newBookmark = {
           id: generateUUID(),
           title: tab.title,
@@ -3719,56 +3914,15 @@ function dropBookmarkContainer(e) {
         };
         collection.bookmarks.push(newBookmark);
       });
-      collection.lastModified = Date.now();
-      // Stäng alla tabbar i gruppen om inställningen är aktiv och om de inte är vår egen sida
-      if (bookmarkManagerData.closeWhenSaveTab && tabsArray) {
-        tabsArray.forEach((tab) => {
-          if ((tab.tabId || tab.id) && tab.url !== selfUrl) {
-            chrome.tabs.remove(tab.tabId || tab.id);
-          }
-        });
-      }
+      saveAndCloseTabs(tabsToSave);
+      dragEnd();
       renderCollections();
-      saveToLocalStorage();
-      draggedItem = null;
-      return;
-    } else if (draggedItem.type === "chromeWindow") {
-      // Importera alla tabbar från Chrome Window som bokmärken
-      let tabsArray = draggedItem.data.tabs || [];
-      tabsArray.forEach((tab) => {
-        // Hoppa över om fliken är vår egen sida
-        if (tab.url === selfUrl) return;
-        const newBookmark = {
-          id: generateUUID(),
-          title: tab.title,
-          url: tab.url,
-          description: "",
-          icon: tab.favIconUrl || "default-icon.png",
-          lastModified: Date.now(),
-          deleted: false,
-          position: collection.bookmarks.length,
-        };
-        collection.bookmarks.push(newBookmark);
-      });
-      collection.lastModified = Date.now();
-      // Stäng alla tabbar i fönstret om inställningen är aktiv och om de inte är vår egen sida
-      if (bookmarkManagerData.closeWhenSaveTab && tabsArray) {
-        tabsArray.forEach((tab) => {
-          if ((tab.tabId || tab.id) && tab.url !== selfUrl) {
-            chrome.tabs.remove(tab.tabId || tab.id);
-          }
-        });
-      }
-      renderCollections();
-      saveToLocalStorage();
-      draggedItem = null;
       return;
     }
 
     if (draggedItem.type === "chromeTab") {
-      // Om den enskilda tabben är vår egen sida, hoppa över att lägga till bokmärke och stängning
-      if (draggedItem.data.url === selfUrl) {
-        draggedItem = null;
+      if (draggedItem.data.url === chrome.runtime.getURL("bm.html")) {
+        dragEnd();
         return;
       }
       const newBookmark = {
@@ -3782,40 +3936,31 @@ function dropBookmarkContainer(e) {
         position: collection.bookmarks.length,
       };
       collection.bookmarks.push(newBookmark);
-      collection.lastModified = Date.now();
-      // Stäng tabben om inställningen är aktiv och om den inte är vår egen sida
-      if (
-        bookmarkManagerData.closeWhenSaveTab &&
-        (draggedItem.data.tabId || draggedItem.data.id) &&
-        draggedItem.data.url !== selfUrl
-      ) {
-        chrome.tabs.remove(draggedItem.data.tabId || draggedItem.data.id);
-      }
+      saveAndCloseTabs([draggedItem.data]);
     } else if (draggedItem.type === "bookmark") {
-      const fromCollectionId = draggedItem.collectionId;
-      const fromBookmarkId = draggedItem.bookmarkId;
-      const fromCollection = bookmarkManagerData.collections.find(
-        (c) => c.id === fromCollectionId,
-      );
-      if (fromCollection) {
-        const movedBookmarkIndex = fromCollection.bookmarks.findIndex(
-          (b) => b.id === fromBookmarkId,
-        );
-        if (movedBookmarkIndex !== -1) {
-          const movedBookmark = fromCollection.bookmarks.splice(
-            movedBookmarkIndex,
-            1,
-          )[0];
-          collection.bookmarks.push(movedBookmark);
-          fromCollection.lastModified = Date.now();
-          collection.lastModified = Date.now();
+      const fromCollection = findCollection(draggedItem.collectionId);
+      const movedBookmark = findBookmark(draggedItem.bookmarkId);
+      if (fromCollection && movedBookmark) {
+        const next = getElementAfterPlaceholder(this, ".bookmark");
+        // A new place in the same collection is not an edit, only its order changes
+        if (fromCollection !== collection) {
+          fromCollection.bookmarks = fromCollection.bookmarks.filter(
+            (b) => b !== movedBookmark,
+          );
+          movedBookmark.parentCollection = collectionId;
+          movedBookmark.lastModified = Date.now();
         }
+        collection.bookmarks = placeItem(
+          collection.bookmarks,
+          movedBookmark,
+          next?.dataset.bookmarkId,
+        );
       }
     }
     saveToLocalStorage();
+    dragEnd();
     renderCollections();
   }
-  draggedItem = null;
 }
 
 // Ny funktion för att skapa Chrome-flik element
@@ -3911,10 +4056,39 @@ function displayFallbackContent(contentDiv) {
   contentDiv.appendChild(fallbackDiv);
 }
 
+// Updates the list when a tab changes, and only while this page can be seen
+function watchChromeTabs() {
+  const update = debounce(() => {
+    if (!document.hidden) fetchChromeTabs();
+  }, 150);
+
+  const { tabs, tabGroups } = chrome;
+  [
+    tabs.onCreated,
+    tabs.onRemoved,
+    tabs.onMoved,
+    tabs.onAttached,
+    tabs.onUpdated,
+    tabs.onReplaced,
+    tabGroups.onUpdated,
+  ].forEach((event) => event.addListener(update));
+  document.addEventListener("visibilitychange", update);
+}
+
+let shownChromeTabs = null;
+
 // Uppdaterad fetchChromeTabs funktion
 async function fetchChromeTabs() {
   try {
     chrome.runtime.sendMessage({ action: "getTabs" }, (response) => {
+      // Rebuilding the list would cancel a drag. dragEnd() calls this again.
+      if (draggedItem) return;
+
+      // Nothing to do when the tabs are the same as the ones on screen
+      const content = JSON.stringify(response);
+      if (content === shownChromeTabs) return;
+      shownChromeTabs = content;
+
       const contentDiv = document.getElementById("content");
       contentDiv.innerHTML = "";
 
@@ -4019,8 +4193,6 @@ async function fetchChromeTabs() {
               e.dataTransfer.effectAllowed = "move";
               e.dataTransfer.setData("text/plain", "chromeTabGroup");
             });
-
-            groupContainer.addEventListener("dragend", dragEnd);
 
             const groupHeader = document.createElement("div");
             groupHeader.className = "group-header";
@@ -4208,11 +4380,6 @@ function applyPaneStates() {
 document
   .getElementById("addCollection")
   .addEventListener("click", addCollection);
-document.getElementById("openInNewTab").addEventListener("change", (e) => {
-  openInNewTab = e.target.checked;
-  saveToLocalStorage();
-});
-
 document.getElementById("closeWhenSaveTab").addEventListener("change", (e) => {
   bookmarkManagerData.closeWhenSaveTab = e.target.checked;
   saveToLocalStorage();
@@ -4221,14 +4388,6 @@ document.getElementById("closeWhenSaveTab").addEventListener("change", (e) => {
 document
   .getElementById("importTobyFile")
   .addEventListener("change", importTobyBookmarks);
-
-// Funktion för att lägga till drag-and-drop lyssnare på bokmärken
-function addBookmarkDragListeners(bookmarkElement) {
-  bookmarkElement.addEventListener("dragstart", dragStartBookmark);
-  bookmarkElement.addEventListener("dragend", dragEnd);
-  bookmarkElement.addEventListener("dragover", dragOverBookmark);
-  bookmarkElement.addEventListener("drop", dropBookmark);
-}
 
 /*function setupGlobalDragListeners() {
     document.addEventListener('dragstart', (e) => {
@@ -4258,7 +4417,6 @@ function addCollectionDragListeners(collectionElement) {
   const dragHandle = collectionElement.querySelector(".drag-handle");
   if (dragHandle) {
     dragHandle.addEventListener("dragstart", dragStartCollection);
-    dragHandle.addEventListener("dragend", dragEnd);
   }
 
   // Lägg till dragover på collection containern
@@ -4295,7 +4453,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   renderCollections();
   fetchChromeTabs();
-  setInterval(fetchChromeTabs, 5000);
+  watchChromeTabs();
+  document.addEventListener("dragend", dragEnd);
 
   // Initialize spaces functionality
   initializeSpaces();
@@ -4307,6 +4466,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("openInNewTab").addEventListener("change", (e) => {
     bookmarkManagerData.openInNewTab = e.target.checked;
     saveToLocalStorage();
+    renderCollections();
   });
 
   // Ny uppdaterad dark mode event listener
@@ -4372,6 +4532,7 @@ document.addEventListener("DOMContentLoaded", () => {
     } else {
       alert("No file selected.");
     }
+    e.target.value = ""; // Lets the same file be chosen again after a cancel
   });
 
   document
@@ -4398,13 +4559,11 @@ document.addEventListener("DOMContentLoaded", () => {
     bookmarkManagerData.autoBackup.enabled = e.target.value !== "disabled";
     updateBackupSettingsVisibility();
     saveToLocalStorage();
-    syncToStorage();
   });
 
   document.getElementById("backupRetention").addEventListener("change", (e) => {
     bookmarkManagerData.autoBackup.keepDays = parseInt(e.target.value);
     saveToLocalStorage();
-    syncToStorage();
   });
 
   document
@@ -4418,7 +4577,7 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const response = await chrome.runtime.sendMessage({
           action: "createManualBackup",
-          data: bookmarkManagerData,
+          data: getExportData(),
         });
 
         if (response.success) {
@@ -4440,33 +4599,93 @@ document.addEventListener("DOMContentLoaded", () => {
   // Backup folder selection
   document
     .getElementById("selectBackupFolder")
-    .addEventListener("click", async () => {
-      try {
-        const currentFolder =
-          bookmarkManagerData.autoBackup.customFolderName || "TheTabNinja";
-        const customPath = prompt(
-          "Enter subfolder name for backups (will be created in Downloads):",
-          currentFolder,
-        );
+    .addEventListener("click", () => {
+      const currentFolder =
+        bookmarkManagerData.autoBackup.customFolderName || "TheTabNinja";
 
-        if (customPath && customPath.trim()) {
-          const folderName = customPath.trim();
-          bookmarkManagerData.autoBackup.useCustomFolder = true;
-          bookmarkManagerData.autoBackup.customFolderName = folderName;
+      const { section, closeModal } = createStandardModal({
+        title: "Backup Subfolder",
+      });
 
-          // Update UI
-          document.getElementById("backupFolderPath").textContent =
-            `Downloads/${folderName}`;
+      const { breadcrumb, collectionSpan } = createModalBreadcrumb({
+        space: "Downloads",
+        collection: currentFolder,
+      });
+      section.appendChild(breadcrumb);
 
-          saveToLocalStorage();
-          syncToStorage();
+      const formGroup = document.createElement("div");
+      formGroup.className = "form-group";
 
-          alert(`Backups will be saved to: Downloads/${folderName}/`);
+      const label = document.createElement("label");
+      label.className = "form-label";
+      label.setAttribute("for", "backupSubfolderInput");
+      label.textContent = "Subfolder name (inside Downloads)";
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.id = "backupSubfolderInput";
+      input.className = "form-input";
+      input.value = currentFolder;
+      input.placeholder = "TheTabNinja";
+
+      input.addEventListener("input", () => {
+        input.classList.remove("input-error");
+        if (collectionSpan) {
+          collectionSpan.textContent = input.value.trim() || "TheTabNinja";
         }
-      } catch (error) {
-        console.error("Error selecting backup folder:", error);
-        alert("Error selecting folder: " + error.message);
+      });
+
+      formGroup.appendChild(label);
+      formGroup.appendChild(input);
+      section.appendChild(formGroup);
+
+      const actions = document.createElement("div");
+      actions.className = "add-collection-actions";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-secondary";
+      cancelBtn.textContent = "Cancel";
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn btn-primary";
+      saveBtn.textContent = "Save";
+
+      actions.appendChild(cancelBtn);
+      actions.appendChild(saveBtn);
+      section.appendChild(actions);
+
+      function saveFolder() {
+        const folderName = input.value.trim();
+        if (!folderName) {
+          input.classList.add("input-error");
+          input.focus();
+          return;
+        }
+        bookmarkManagerData.autoBackup.useCustomFolder = true;
+        bookmarkManagerData.autoBackup.customFolderName = folderName;
+        const pathEl = document.getElementById("backupFolderPath");
+        if (pathEl) {
+          pathEl.textContent = `Downloads/${folderName}`;
+        }
+        saveToLocalStorage();
+        closeModal();
       }
+
+      cancelBtn.addEventListener("click", closeModal);
+      saveBtn.addEventListener("click", saveFolder);
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          saveFolder();
+        }
+      });
+
+      setTimeout(() => {
+        input.focus();
+        input.select();
+      }, 50);
     });
 
   // Open backup folder button
@@ -4550,36 +4769,7 @@ document.addEventListener("DOMContentLoaded", () => {
       );
     });
 
-    // Test sorting - recreate comparator since it's in different scope
-    const sortOrder = bookmarkManagerData.collectionSortOrder || "userdefined";
-    let comparator;
-    switch (sortOrder) {
-      case "name-az":
-        comparator = (a, b) => a.name.localeCompare(b.name);
-        break;
-      case "name-za":
-        comparator = (a, b) => b.name.localeCompare(a.name);
-        break;
-      case "modified-new":
-        comparator = (a, b) => {
-          const aTime = Number(a.lastModified) || 0;
-          const bTime = Number(b.lastModified) || 0;
-          return bTime - aTime;
-        };
-        break;
-      case "modified-old":
-        comparator = (a, b) => {
-          const aTime = Number(a.lastModified) || 0;
-          const bTime = Number(b.lastModified) || 0;
-          return aTime - bTime;
-        };
-        break;
-      case "userdefined":
-      default:
-        comparator = (a, b) => (a.position || 0) - (b.position || 0);
-        break;
-    }
-    const sorted = [...collections].sort(comparator);
+    const sorted = [...collections].sort(getSortComparator());
     console.log("Sorted order:");
     sorted.forEach((c, i) => {
       console.log(
@@ -4598,6 +4788,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Footer buttons functionality
   initializeFooterButtons();
+  initializeAddCollectionModal();
 
   // Visibility function removed.
 
@@ -4611,16 +4802,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (folderSection) {
       folderSection.style.display = enabled ? "block" : "none";
-    }
-  }
-
-  async function syncToStorage() {
-    try {
-      await chrome.storage.local.set({
-        bookmarkManagerData: bookmarkManagerData,
-      });
-    } catch (error) {
-      console.error("Error syncing to storage:", error);
     }
   }
 
@@ -4659,6 +4840,11 @@ document.addEventListener("DOMContentLoaded", () => {
   // Load backup settings
   loadBackupSettings();
 
+  createBackupIfDue();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) createBackupIfDue();
+  });
+
   const searchBox = document.getElementById("searchBox");
   if (searchBox) {
     setTimeout(() => {
@@ -4672,43 +4858,60 @@ document.addEventListener("DOMContentLoaded", () => {
     applyFilter(searchTerm);
   });
 
-  // Add keydown listener for Google search functionality
+  // "?" and "!" search the web when Enter is pressed
   document
     .getElementById("searchBox")
     .addEventListener("keydown", function (event) {
       if (event.key === "Enter") {
-        const searchTerm = this.value.trim();
-        if (searchTerm.startsWith("?") && searchTerm.length > 1) {
-          const googleQuery = searchTerm.substring(1); // Remove the ?
-          const googleUrl = `https://www.google.com/search?q=${encodeURIComponent(googleQuery)}`;
+        const webSearch = getWebSearch(this.value.trim());
+        if (!webSearch?.query) return;
 
-          if (bookmarkManagerData.openInNewTab) {
-            window.open(googleUrl, "_blank");
-          } else {
-            window.location.href = googleUrl;
-          }
-
-          // Clear search box
-          this.value = "";
-          applyFilter("");
-          event.preventDefault();
-        } else if (searchTerm.startsWith("!") && searchTerm.length > 1) {
-          const chatGptQuery = searchTerm.substring(1); // Remove the !
-          const chatGptUrl = `https://chatgpt.com/?q=${encodeURIComponent(chatGptQuery)}`;
-
-          if (bookmarkManagerData.openInNewTab) {
-            window.open(chatGptUrl, "_blank");
-          } else {
-            window.location.href = chatGptUrl;
-          }
-
-          // Clear search box
-          this.value = "";
-          applyFilter("");
-          event.preventDefault();
-        }
+        event.preventDefault();
+        window.open(
+          webSearch.url + encodeURIComponent(webSearch.query),
+          bookmarkManagerData.openInNewTab ? "_blank" : "_self",
+        );
+        this.value = "";
+        applyFilter("");
+      } else if (event.key === "Escape") {
+        this.value = "";
+        applyFilter("");
+        this.blur();
+        event.preventDefault();
       }
     });
+
+  const clearSearchBtn = document.getElementById("clearSearchBtn");
+  if (clearSearchBtn) {
+    clearSearchBtn.addEventListener("click", function () {
+      const searchBox = document.getElementById("searchBox");
+      if (searchBox) {
+        searchBox.value = "";
+        searchBox.focus();
+      }
+      this.style.display = "none";
+      applyFilter("");
+    });
+  }
+
+  // Quick keyboard shortcut: '/' to focus search when not in an input
+  document.addEventListener("keydown", function (e) {
+    if (
+      e.key === "/" &&
+      document.activeElement &&
+      document.activeElement.tagName !== "INPUT" &&
+      document.activeElement.tagName !== "TEXTAREA" &&
+      !document.activeElement.isContentEditable &&
+      !document.body.classList.contains("zen-mode")
+    ) {
+      const searchBox = document.getElementById("searchBox");
+      if (searchBox) {
+        e.preventDefault();
+        searchBox.focus();
+        searchBox.select();
+      }
+    }
+  });
 
   // applyFilter function moved to global scope
 
@@ -4785,8 +4988,7 @@ document.addEventListener("DOMContentLoaded", () => {
           console.error("Error creating collection from tab group:", error);
         }
 
-        // Rensa draggedItem
-        draggedItem = null;
+        dragEnd();
       }
       // Om droppet skedde över en Collection eller bookmarks container,
       // låt event:et bubblande upp till den specifika drop-handleren
@@ -4814,9 +5016,53 @@ function initializeFooterButtons() {
     });
   }
 
-  // Close modal when clicking outside
+  // Settings Tab Navigation & Live Breadcrumb
+  if (settingsModal) {
+    const settingsTabs = settingsModal.querySelectorAll(".settings-tab");
+    const settingsPanels = settingsModal.querySelectorAll(".settings-panel");
+    const breadcrumbCurrent = document.getElementById(
+      "settingsBreadcrumbCurrent",
+    );
+
+    settingsTabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const targetTab = tab.dataset.settingsTab;
+        const targetLabel =
+          tab.dataset.settingsLabel || tab.textContent.trim();
+
+        settingsTabs.forEach((t) => {
+          const isActive = t === tab;
+          t.classList.toggle("active", isActive);
+          t.setAttribute("aria-selected", isActive ? "true" : "false");
+        });
+
+        settingsPanels.forEach((panel) => {
+          panel.classList.toggle(
+            "active",
+            panel.dataset.settingsPanel === targetTab,
+          );
+        });
+
+        if (breadcrumbCurrent) {
+          breadcrumbCurrent.textContent = targetLabel;
+        }
+      });
+    });
+  }
+
+  // Close modal when clicking outside or pressing Escape
   window.addEventListener("click", (event) => {
     if (event.target == settingsModal) {
+      settingsModal.style.display = "none";
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      settingsModal &&
+      settingsModal.style.display === "block"
+    ) {
       settingsModal.style.display = "none";
     }
   });
@@ -5035,28 +5281,41 @@ function addSpace() {
   const existingSpace = bookmarkManagerData.spaces.find(
     (s) => s.name === spaceName,
   );
-  if (existingSpace) {
-    if (existingSpace.deleted) {
-      // Resurrect the deleted space
-      existingSpace.deleted = false;
-      existingSpace.lastModified = Date.now();
-    } else {
-      alert("A space with this name already exists");
-      return;
-    }
-  } else {
-    // Add new space
-    bookmarkManagerData.spaces.push({
-      name: spaceName,
-      deleted: false,
-      lastModified: Date.now(),
-    });
+  if (existingSpace && !existingSpace.deleted) {
+    alert("A space with this name already exists");
+    return;
   }
+  activateSpace(bookmarkManagerData.spaces, spaceName);
   saveToLocalStorage();
 
   // Clear input and re-render
   newSpaceNameInput.value = "";
   renderSpaces();
+}
+
+function getActiveSpaceNames(spaces) {
+  return spaces.filter((space) => !space.deleted).map((space) => space.name);
+}
+
+// Creates the space, or brings it back if it was deleted
+function activateSpace(spaces, name) {
+  const space = spaces.find((s) => s.name === name);
+  if (!space) {
+    spaces.push({ name, deleted: false, lastModified: Date.now() });
+  } else if (space.deleted) {
+    space.deleted = false;
+    space.lastModified = Date.now();
+  }
+}
+
+// A collection is only shown inside an active space. When it has none (deleted on another
+// computer, missing in an imported file), bring one back instead of hiding the collection.
+function activateMissingSpaces(data) {
+  const activeSpaces = getActiveSpaceNames(data.spaces);
+  data.collections
+    .filter((collection) => !collection.deleted)
+    .filter((c) => !c.spaces.some((name) => activeSpaces.includes(name)))
+    .forEach((collection) => activateSpace(data.spaces, collection.spaces[0]));
 }
 
 // Migration function to convert spaces from string array to object array
@@ -5069,16 +5328,7 @@ function migrateSpacesToObjectFormat() {
     (space) => typeof space === "string",
   );
   if (needsMigration) {
-    bookmarkManagerData.spaces = bookmarkManagerData.spaces.map((space) => {
-      if (typeof space === "string") {
-        return {
-          name: space,
-          deleted: false,
-          lastModified: Date.now(),
-        };
-      }
-      return space;
-    });
+    bookmarkManagerData.spaces = bookmarkManagerData.spaces.map(enrichSpace);
   }
 }
 
@@ -5101,68 +5351,77 @@ function deleteSpace(spaceName) {
       c.spaces[0] === spaceName,
   ).length;
 
-  const warningMsg =
+  const subtitleMsg =
     exclusiveCollectionsCount > 0
-      ? `Are you sure you want to delete the space "${spaceName}"?\n\nWARNING: ${exclusiveCollectionsCount} collection(s) exclusively inside this space will also be deleted.`
-      : `Are you sure you want to delete the space "${spaceName}"?`;
+      ? `Warning: ${exclusiveCollectionsCount} collection(s) exclusively inside this space will also be deleted.`
+      : "This action cannot be undone.";
 
-  if (confirm(warningMsg)) {
-    // Ensure spaces are in object format
-    migrateSpacesToObjectFormat();
+  showDeleteConfirmation(
+    "Delete Space",
+    `Are you sure you want to delete the space "${spaceName}"?`,
+    subtitleMsg,
+    () => {
+      // Ensure spaces are in object format
+      migrateSpacesToObjectFormat();
 
-    // Soft delete the space
-    const spaceObj = bookmarkManagerData.spaces.find(
-      (s) => s.name === spaceName,
-    );
-    if (spaceObj) {
-      spaceObj.deleted = true;
-      spaceObj.lastModified = Date.now();
-    }
-
-    // If this was the current space, switch to next available active space
-    if (bookmarkManagerData.currentSpace === spaceName) {
-      const remainingSpaces = bookmarkManagerData.spaces.filter(
-        (s) => !s.deleted && s.name !== spaceName,
+      // Soft delete the space
+      const spaceObj = bookmarkManagerData.spaces.find(
+        (s) => s.name === spaceName,
       );
-      bookmarkManagerData.currentSpace =
-        remainingSpaces.length > 0 ? remainingSpaces[0].name : "Bookmarks";
-    }
-
-    // Remove this space from all collections that use it
-    bookmarkManagerData.collections.forEach((collection) => {
-      if (
-        !collection.deleted &&
-        collection.spaces &&
-        Array.isArray(collection.spaces)
-      ) {
-        const spaceIndex = collection.spaces.indexOf(spaceName);
-        if (spaceIndex > -1) {
-          collection.spaces.splice(spaceIndex, 1);
-
-          // Se a coleção ficou sem spaces, significa que ela pertencia exclusivamente a este space. Soft-delete.
-          // Option 1 implemented here.
-          if (collection.spaces.length === 0) {
-            collection.deleted = true;
-          }
-
-          collection.lastModified = Date.now();
-        }
+      if (spaceObj) {
+        spaceObj.deleted = true;
+        spaceObj.lastModified = Date.now();
       }
-    });
 
-    saveToLocalStorage();
-    renderSpaces();
-    renderCollections(); // Re-render collections since spaces have changed
-  }
+      // If this was the current space, switch to next available active space
+      if (bookmarkManagerData.currentSpace === spaceName) {
+        const remainingSpaces = bookmarkManagerData.spaces.filter(
+          (s) => !s.deleted && s.name !== spaceName,
+        );
+        bookmarkManagerData.currentSpace =
+          remainingSpaces.length > 0 ? remainingSpaces[0].name : "Bookmarks";
+      }
+
+      // Remove this space from all collections that use it
+      bookmarkManagerData.collections.forEach((collection) => {
+        if (
+          !collection.deleted &&
+          collection.spaces &&
+          Array.isArray(collection.spaces)
+        ) {
+          const spaceIndex = collection.spaces.indexOf(spaceName);
+          if (spaceIndex > -1) {
+            collection.spaces.splice(spaceIndex, 1);
+
+            if (collection.spaces.length === 0) {
+              collection.deleted = true;
+            }
+
+            collection.lastModified = Date.now();
+          }
+        }
+      });
+
+      saveToLocalStorage();
+      renderSpaces();
+      renderCollections();
+    },
+    { space: spaceName },
+  );
 }
 
 function selectSpace(spaceName) {
+  const searchBox = document.getElementById("searchBox");
+  const zenSearchBox = document.getElementById("zenSearchBox");
+  if (searchBox) searchBox.value = "";
+  if (zenSearchBox) zenSearchBox.value = "";
+
   bookmarkManagerData.currentSpace = spaceName;
   saveToLocalStorage();
   renderSpaces();
 
-  // Filter and re-render collections based on selected space
-  renderCollections();
+  // Filter and re-render collections based on selected space (force normal mode)
+  renderCollections(true);
 }
 
 function initializeSpaces() {
@@ -5196,15 +5455,15 @@ function initializeSpaces() {
     }
   }
 
+  activateMissingSpaces(bookmarkManagerData);
+
   // Ensure currentSpace is set and exists
-  const activeSpaceNames = bookmarkManagerData.spaces
-    .filter((s) => !s.deleted)
-    .map((s) => s.name);
+  const activeSpaceNames = getActiveSpaceNames(bookmarkManagerData.spaces);
   if (
     !bookmarkManagerData.currentSpace ||
     !activeSpaceNames.includes(bookmarkManagerData.currentSpace)
   ) {
-    bookmarkManagerData.currentSpace = "Bookmarks";
+    bookmarkManagerData.currentSpace = activeSpaceNames[0];
   }
 
   // Add event listeners
@@ -5322,6 +5581,8 @@ function spaceDropHandler(e) {
 
   const targetSpaceName = spaceNameElement.textContent.trim();
   const collectionId = draggedItem.collectionId;
+
+  dragEnd();
 
   // Hitta collection och lägg till space om det inte redan finns
   const collection = bookmarkManagerData.collections.find(
@@ -5446,44 +5707,6 @@ function startZenMode() {
           );
           console.log("Focused main search box");
         }, 100);
-      }
-    });
-
-    // Add keydown listener for Google search functionality in zen mode
-    zenSearchBox.addEventListener("keydown", function (event) {
-      if (event.key === "Enter") {
-        const searchTerm = this.value.trim();
-        if (searchTerm.startsWith("?") && searchTerm.length > 1) {
-          const googleQuery = searchTerm.substring(1); // Remove the ?
-          const googleUrl = `https://www.google.com/search?q=${encodeURIComponent(googleQuery)}`;
-
-          if (bookmarkManagerData.openInNewTab) {
-            window.open(googleUrl, "_blank");
-          } else {
-            window.location.href = googleUrl;
-          }
-
-          // Clear search box and exit zen mode
-          this.value = "";
-          document.body.classList.remove("zen-mode");
-          stopZenMode();
-          event.preventDefault();
-        } else if (searchTerm.startsWith("!") && searchTerm.length > 1) {
-          const chatGptQuery = searchTerm.substring(1); // Remove the !
-          const chatGptUrl = `https://chatgpt.com/?q=${encodeURIComponent(chatGptQuery)}`;
-
-          if (bookmarkManagerData.openInNewTab) {
-            window.open(chatGptUrl, "_blank");
-          } else {
-            window.location.href = chatGptUrl;
-          }
-
-          // Clear search box and exit zen mode
-          this.value = "";
-          document.body.classList.remove("zen-mode");
-          stopZenMode();
-          event.preventDefault();
-        }
       }
     });
 
@@ -5825,7 +6048,9 @@ function handleZenClick(event) {
       interactiveElements.includes(element.tagName) ||
       element.isContentEditable ||
       element.classList.contains("pane-toggle") ||
-      element.classList.contains("collection-button")
+      element.classList.contains("collection-button") ||
+      element.classList.contains("modal-content") ||
+      element.classList.contains("modal")
     ) {
       isInteractive = true;
       break;

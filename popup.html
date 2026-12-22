@@ -1,95 +1,167 @@
 <!DOCTYPE html>
-<html lang="sv">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Demo - Samma storlek</title>
-  <style>
-    /* Gör så box-sizing räknar in border och padding i elementets totala storlek */
-    * {
-      box-sizing: border-box;
-    }
-
-    body {
-      margin: 0;
-      padding: 16px;
-      font-family: Arial, sans-serif;
-      width: 300px;
-      background-color: #f9f9f9;
-    }
-
-    .form-container {
-      background-color: #ffffff;
-      border: 1px solid #ddd;
-      border-radius: 6px;
-      padding: 16px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-    }
-
-    .form-field {
-      margin-bottom: 16px;
-    }
-
-    label {
-      display: block;
-      font-weight: bold;
-      margin-bottom: 6px;
-      font-size: 14px;
-    }
-
-    /* GEMENSAM STYLING FÖR INPUT OCH KNAPP */
-    input[type="text"],
-    button {
-      display: block;             /* Helt egna block, tar upp hela bredden */
-      width: 100%;                /* Samma bredd */
-      padding: 10px;              /* Liknande padding */
-      margin: 0;                  /* Ingen extra marginal */
-      font-size: 14px;            /* Samma teckenstorlek */
-      border-radius: 4px;         /* Samma hörnrundning */
-    }
-
-    /* Specifik styling för input-fältet */
-    input[type="text"] {
-      border: 1px solid #ccc;
-      /* Om du vill förstärka fokus, kan du göra:
-         outline: none; 
-         och en box-shadow när fokus är på (se nedan).
-      */
-    }
-    input[type="text"]:focus {
-      border-color: #4CAF50;
-      box-shadow: 0 0 0 1px #4CAF50;
-      outline: none;
-    }
-
-    /* Specifik styling för knappen */
-    button {
-      border: none;
-      background-color: #4CAF50;
-      color: #ffffff;
-      cursor: pointer;
-      margin-top: 4px; /* lite andrum mellan fält och knapp */
-    }
-    button:hover {
-      background-color: #45a049;
-    }
-
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TheTab.Ninja</title>
+  <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <div class="form-container">
-    <div class="form-field">
-      <label for="collectionInput">Select collection:</label>
-      <input
-        type="text"
-        id="collectionInput"
-        list="collectionsList"
-        placeholder="Enter new or select…"
-      />
-      <datalist id="collectionsList"></datalist>
-    </div>
+  <main class="popup-shell">
+    <!-- Top Header: Brand + Mandatory Open Home Button -->
+    <header class="popup-header">
+      <div class="brand">
+        <img src="assets/logo.png" alt="TheTab.Ninja" class="brand-logo" />
+        <div class="brand-text">
+          <span class="brand-name">TheTab.Ninja</span>
+          <span class="brand-space" id="activeSpaceLabel">Space: Bookmarks</span>
+        </div>
+      </div>
 
-    <button id="saveTabButton">Save current tab</button>
-  </div>
+      <button
+        type="button"
+        id="openHomeBtn"
+        class="home-btn"
+        title="Open TheTab.Ninja Home in a new tab"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
+          <path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        </svg>
+        <span>Home</span>
+      </button>
+    </header>
+
+    <!-- Current Tab Context Card -->
+    <section class="tab-preview-card" id="tabPreviewCard" aria-label="Current tab details">
+      <div class="tab-preview-top">
+        <div class="tab-favicon-wrap">
+          <img id="tabFavicon" class="tab-favicon" alt="" />
+        </div>
+        <div class="tab-meta">
+          <input
+            type="text"
+            id="bookmarkTitleInput"
+            class="tab-title-input"
+            placeholder="Bookmark title"
+            aria-label="Bookmark title"
+          />
+          <div id="tabUrlDisplay" class="tab-url">Loading current tab…</div>
+        </div>
+      </div>
+      <div class="tab-badges" id="tabBadges" hidden></div>
+    </section>
+
+    <!-- Shown when user opens popup while already on TheTab.Ninja Home -->
+    <section class="home-context-card" id="homeContextCard" hidden>
+      <div class="home-context-icon">
+        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
+          <path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        </svg>
+      </div>
+      <h2 class="home-context-title">You're on TheTab.Ninja Home</h2>
+      <p class="home-context-desc">
+        Switch to any webpage tab to save it to a collection, or open a fresh Home tab anytime.
+      </p>
+      <div class="home-context-stats" id="homeStats"></div>
+    </section>
+
+    <!-- Searchable Collection Picker -->
+    <section class="picker-section" id="pickerSection" aria-label="Select collection">
+      <div class="section-header">
+        <label for="collectionSearchInput" class="section-label">Collection</label>
+        <span class="section-hint">↑↓ navigate · ↵ save</span>
+      </div>
+
+      <div class="collection-breadcrumb" id="popupBreadcrumb">
+        <span id="popupBreadcrumbSpace" class="breadcrumb-space">Bookmarks</span>
+        <span class="breadcrumb-separator">&gt;</span>
+        <span id="popupBreadcrumbCollection" class="breadcrumb-collection">Select collection…</span>
+      </div>
+
+      <div class="search-box">
+        <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
+        <input
+          type="text"
+          id="collectionSearchInput"
+          class="search-input"
+          placeholder="Search or create collection…"
+          autocomplete="off"
+          aria-label="Search or create collection"
+        />
+        <button
+          type="button"
+          id="clearSearchBtn"
+          class="clear-search-btn"
+          title="Clear search"
+          aria-label="Clear search"
+          hidden
+        >
+          ✕
+        </button>
+      </div>
+
+      <div
+        id="collectionsList"
+        class="collections-list"
+        role="listbox"
+        aria-label="Collections"
+      ></div>
+    </section>
+
+    <!-- Footer Options & Primary Save Action -->
+    <footer class="popup-footer" id="popupFooter">
+      <div class="option-row">
+        <label class="toggle-label" for="closeTabToggle">
+          <input type="checkbox" id="closeTabToggle" class="toggle-checkbox" />
+          <span>Close tab after saving</span>
+        </label>
+      </div>
+
+      <div id="inlineError" class="inline-error" role="alert" hidden></div>
+
+      <button type="button" id="saveTabButton" class="save-btn" disabled>
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z" />
+          <line x1="12" x2="12" y1="7" y2="13" />
+          <line x1="15" x2="9" y1="10" y2="10" />
+        </svg>
+        <span class="save-btn-text" id="saveBtnText">Save current tab</span>
+      </button>
+    </footer>
+
+    <!-- Primary Home CTA shown when on bm.html itself -->
+    <button type="button" id="openNewHomeTabBtn" class="home-primary-btn" hidden>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
+        <path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      </svg>
+      <span>Open New Home Tab</span>
+    </button>
+
+    <!-- Success Confirmation Overlay -->
+    <div id="successOverlay" class="success-overlay" hidden>
+      <div class="success-badge">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      </div>
+      <h2 class="success-title" id="successTitle">Tab saved!</h2>
+      <p class="success-subtitle" id="successSubtitle"></p>
+      <button type="button" id="successHomeBtn" class="success-home-link">
+        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
+          <path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        </svg>
+        <span>Open Home</span>
+      </button>
+    </div>
+  </main>
+
   <script src="popup.js"></script>
 </body>
 </html>

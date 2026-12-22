@@ -1,15 +1,14 @@
 console.log('Background service worker starting...');
 //chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  console.log('Message received in background:', message);
   if (message.action === "fetchFromGitHub") {
     handleGitHubFetch(message.config).then(sendResponse).catch(error => {
       sendResponse({ error: error.message });
     });
     return true;
   } else if (message.action === "pushToGitHub") {
-    handleGitHubPush(message.config, message.content).then(sendResponse).catch(error => {
-      sendResponse({ error: error.message });
+    handleGitHubPush(message.config, message.content, message.baseCommit).then(sendResponse).catch(error => {
+      sendResponse({ error: error.message, conflict: error.conflict });
     });
     return true;
   } else if (message.action === "getTabs") {
@@ -179,239 +178,108 @@ chrome.tabs.onCreated.addListener((tab) => {
   }
 });
 
-async function handleGitHubFetch(config) {
-  const { username, repo, pat, filepath } = config;
-  try {
-    // Testa repository access
-    const repoResponse = await fetch(
-      `https://api.github.com/repos/${username}/${repo}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${pat}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      }
-    );
-    if (!repoResponse.ok) {
-      if (repoResponse.status === 404) {
-        throw new Error(`Repository "${username}/${repo}" not found`);
-      } else if (repoResponse.status === 401) {
-        throw new Error('Authentication failed');
-      }
-      throw new Error(`Could not reach repository: ${repoResponse.statusText}`);
-    }
+// Every GitHub request goes through here. "no-store" matters: GitHub lets the browser reuse
+// an answer for 60 seconds, and merging with an old copy could undo newer changes.
+async function githubRequest({ username, repo, pat }, path, failureText, { method = 'GET', body } = {}) {
+  const response = await fetch(`https://api.github.com/repos/${username}/${repo}${path}`, {
+    method,
+    cache: 'no-store',
+    headers: {
+      'Authorization': `Bearer ${pat}`,
+      'Accept': 'application/vnd.github.v3+json',
+      'Content-Type': 'application/json'
+    },
+    body: body && JSON.stringify(body)
+  });
 
-    // Hämta filinnehåll via Contents API:t
-    const fileResponse = await fetch(
-      `https://api.github.com/repos/${username}/${repo}/contents/${filepath}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${pat}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      }
-    );
-
-    if (!fileResponse.ok) {
-      if (fileResponse.status === 404) {
-        return { content: null };
-      }
-      throw new Error(`Could not download the file: ${fileResponse.statusText}`);
-    }
-
-    const fileData = await fileResponse.json();
-
-    // Om filinnehållet finns direkt (filens storlek är under gränsen)
-    if (fileData.content) {
-      const decodedContent = decodeURIComponent(escape(atob(fileData.content)));
-      return { content: JSON.parse(decodedContent) };
-    }
-
-    // Om content saknas men download_url finns (filen är t.ex. över 1 MB)
-    if (fileData.download_url) {
-      // Försök hämta via download_url med Authorization-header
-      let downloadResponse = await fetch(fileData.download_url, {
-        headers: {
-          'Authorization': `Bearer ${pat}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      });
-      if (downloadResponse.ok) {
-        const rawContent = await downloadResponse.text();
-        return { content: JSON.parse(rawContent) };
-      } else {
-        // Vid 404 eller andra fel – försök hämta via Git Blobs API:t
-        const blobResponse = await fetch(
-          `https://api.github.com/repos/${username}/${repo}/git/blobs/${fileData.sha}`,
-          {
-            headers: {
-              'Authorization': `Bearer ${pat}`,
-              'Accept': 'application/vnd.github.v3+json'
-            }
-          }
-        );
-        if (!blobResponse.ok) {
-          throw new Error(`Failed to retrieve blob: ${blobResponse.statusText}`);
-        }
-        const blobData = await blobResponse.json();
-        const decodedContent = decodeURIComponent(escape(atob(blobData.content)));
-        return { content: JSON.parse(decodedContent) };
-      }
-    }
-    throw new Error('The file contains neither content nor download_url');
-  } catch (error) {
+  if (!response.ok) {
+    const details = await response.json().catch(() => ({}));
+    const reason = [response.status, details.message].filter(Boolean).join(': ');
+    const error = new Error(`${failureText} (${reason})`);
+    error.status = response.status;
     throw error;
   }
+  return response.json();
 }
 
-
-async function handleGitHubPush(config, content) {
-  const { username, repo, pat, filepath } = config;
+async function handleGitHubFetch(config) {
+  // Check the repository first, so that a missing file can only mean "nothing was synced yet"
   try {
-    // Get latest commit SHA
-    const refResponse = await fetch(
-      `https://api.github.com/repos/${username}/${repo}/git/ref/heads/main`,
-      {
-        headers: {
-          'Authorization': `Bearer ${pat}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      }
-    );
-    
-    if (!refResponse.ok) {
-      throw new Error(`Failed to fetch ref: ${refResponse.status} ${refResponse.statusText}`);
-    }
-    
-    const refData = await refResponse.json();
-    const latestCommitSha = refData.object.sha;
-
-    // Get latest commit data
-    const commitResponse = await fetch(
-      `https://api.github.com/repos/${username}/${repo}/git/commits/${latestCommitSha}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${pat}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      }
-    );
-    
-    if (!commitResponse.ok) {
-      throw new Error(`Failed to fetch commit data: ${commitResponse.status} ${commitResponse.statusText}`);
-    }
-    
-    const commitData = await commitResponse.json();
-    const baseTreeSha = commitData.tree.sha;
-
-    // Create new blob
-    const blobResponse = await fetch(
-      `https://api.github.com/repos/${username}/${repo}/git/blobs`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${pat}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          content: btoa(unescape(encodeURIComponent(JSON.stringify(content, null, 2)))),
-          encoding: 'base64'
-        })
-      }
-    );
-
-    if (!blobResponse.ok) {
-      const errorData = await blobResponse.json();
-      throw new Error(`Failed to create blob: ${blobResponse.status} ${blobResponse.statusText} - ${JSON.stringify(errorData)}`);
-    }
-
-    const blobData = await blobResponse.json();
-
-    // Create new tree
-    const treeResponse = await fetch(
-      `https://api.github.com/repos/${username}/${repo}/git/trees`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${pat}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          base_tree: baseTreeSha,
-          tree: [{
-            path: filepath,
-            mode: '100644',
-            type: 'blob',
-            sha: blobData.sha
-          }]
-        })
-      }
-    );
-
-    if (!treeResponse.ok) {
-      throw new Error(`Failed to create tree: ${treeResponse.status} ${treeResponse.statusText}`);
-    }
-
-    const treeData = await treeResponse.json();
-
-    // Create new commit
-    const commitCreateResponse = await fetch(
-      `https://api.github.com/repos/${username}/${repo}/git/commits`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${pat}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          message: 'Update bookmarks',
-          tree: treeData.sha,
-          parents: [latestCommitSha]
-        })
-      }
-    );
-
-    if (!commitCreateResponse.ok) {
-      throw new Error(`Failed to create commit: ${commitCreateResponse.status} ${commitCreateResponse.statusText}`);
-    }
-
-    const newCommitData = await commitCreateResponse.json();
-
-    // Update reference
-    const updateRefResponse = await fetch(
-      `https://api.github.com/repos/${username}/${repo}/git/refs/heads/main`,
-      {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${pat}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          sha: newCommitData.sha,
-          force: true
-        })
-      }
-    );
-
-    if (!updateRefResponse.ok) {
-      throw new Error(`Failed to update ref: ${updateRefResponse.status} ${updateRefResponse.statusText}`);
-    }
-
-    return { success: true };
+    await githubRequest(config, '', 'Could not reach the repository');
   } catch (error) {
-    console.error('Detailed error in handleGitHubPush:', error);
+    if (error.status === 404) {
+      throw new Error(`Repository "${config.username}/${config.repo}" not found`);
+    } else if (error.status === 401) {
+      throw new Error('Authentication failed');
+    }
     throw error;
   }
+
+  const ref = await githubRequest(config, '/git/ref/heads/main', 'Could not read the branch "main"');
+  const baseCommit = ref.object.sha;
+
+  let file;
+  try {
+    file = await githubRequest(config, `/contents/${config.filepath}?ref=${baseCommit}`, 'Could not download the file');
+  } catch (error) {
+    if (error.status === 404) {
+      return { content: null, baseCommit };
+    }
+    throw error;
+  }
+
+  // Above 1 MB GitHub leaves the content out and it has to be read by its id
+  if (!file.content) {
+    file = await githubRequest(config, `/git/blobs/${file.sha}`, 'Could not download the file');
+  }
+
+  const decodedContent = decodeURIComponent(escape(atob(file.content)));
+  return { content: JSON.parse(decodedContent), baseCommit };
+}
+
+// baseCommit is the version the content was merged with. Without "force", GitHub refuses
+// the update if another computer has synced since then, instead of erasing its changes.
+async function handleGitHubPush(config, content, baseCommit) {
+  const parent = await githubRequest(config, `/git/commits/${baseCommit}`, 'Could not read the last commit');
+
+  const blob = await githubRequest(config, '/git/blobs', 'Could not upload the file', {
+    method: 'POST',
+    body: {
+      content: btoa(unescape(encodeURIComponent(JSON.stringify(content, null, 2)))),
+      encoding: 'base64'
+    }
+  });
+
+  const tree = await githubRequest(config, '/git/trees', 'Could not save the file', {
+    method: 'POST',
+    body: {
+      base_tree: parent.tree.sha,
+      tree: [{ path: config.filepath, mode: '100644', type: 'blob', sha: blob.sha }]
+    }
+  });
+
+  const commit = await githubRequest(config, '/git/commits', 'Could not create the commit', {
+    method: 'POST',
+    body: { message: 'Update bookmarks', tree: tree.sha, parents: [baseCommit] }
+  });
+
+  try {
+    await githubRequest(config, '/git/refs/heads/main', 'Could not update the branch "main"', {
+      method: 'PATCH',
+      body: { sha: commit.sha, force: false }
+    });
+  } catch (error) {
+    error.conflict = error.status === 409 || error.status === 422;
+    throw error;
+  }
+
+  return { success: true };
 }
 
 // Backup Functions
-async function createAutomaticBackup(data) {
+async function createBackup(data) {
   try {
-    const timestamp = new Date().toISOString().split('T')[0];
+    const timestamp = new Date().toLocaleDateString('sv-SE'); // YYYY-MM-DD, local time like the hour below
     const timeString = new Date().toTimeString().split(' ')[0].replace(/:/g, '-');
     const filename = `tabninja-backup-${timestamp}-${timeString}.json`;
     
@@ -474,132 +342,24 @@ async function cleanupOldBackups(keepDays = 7) {
   }
 }
 
-async function shouldCreateBackup(lastBackup, frequency) {
-  if (!lastBackup) return true;
-  
-  const lastBackupDate = new Date(lastBackup);
-  const now = new Date();
-  
-  switch (frequency) {
-    case 'daily':
-      return now.getDate() !== lastBackupDate.getDate() || 
-             now.getMonth() !== lastBackupDate.getMonth() || 
-             now.getFullYear() !== lastBackupDate.getFullYear();
-    case 'weekly':
-      const weekDiff = Math.floor((now - lastBackupDate) / (7 * 24 * 60 * 60 * 1000));
-      return weekDiff >= 1;
-    default:
-      return false;
-  }
+async function createAutomaticBackup(data) {
+  const result = await createBackup(data);
+  await cleanupOldBackups(data.autoBackup.keepDays || 7);
+  return result;
 }
 
-// Setup backup alarm
-chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === 'dailyBackup') {
-    try {
-      // Get current data from both storage locations
-      let data = null;
-      
-      // First try chrome.storage.local
-      try {
-        const result = await chrome.storage.local.get(['bookmarkManagerData']);
-        data = result.bookmarkManagerData;
-      } catch (storageError) {
-        console.log('Chrome storage not available, checking tabs for localStorage');
-      }
-      
-      // If no data in chrome.storage, get from active tab's localStorage
-      if (!data) {
-        const tabs = await chrome.tabs.query({ url: 'chrome://newtab/*' });
-        if (tabs.length > 0) {
-          try {
-            const results = await chrome.scripting.executeScript({
-              target: { tabId: tabs[0].id },
-              func: () => {
-                const stored = localStorage.getItem('bookmarkManagerData');
-                return stored ? JSON.parse(stored) : null;
-              }
-            });
-            data = results[0]?.result;
-          } catch (scriptError) {
-            console.error('Error getting data from tab:', scriptError);
-          }
-        }
-      }
-      
-      if (data && data.autoBackup && data.autoBackup.frequency !== 'disabled') {
-        const needsBackup = await shouldCreateBackup(
-          data.autoBackup.lastBackup, 
-          data.autoBackup.frequency
-        );
-        
-        if (needsBackup) {
-          await createAutomaticBackup(data);
-          await cleanupOldBackups(data.autoBackup.keepDays || 7);
-          
-          // Update last backup timestamp
-          data.autoBackup.lastBackup = new Date().toISOString();
-          
-          // Try to update both storage locations
-          try {
-            await chrome.storage.local.set({ bookmarkManagerData: data });
-          } catch (storageError) {
-            console.log('Could not update chrome.storage.local:', storageError);
-          }
-          
-          // Update localStorage in active tab
-          const tabs = await chrome.tabs.query({ url: 'chrome://newtab/*' });
-          if (tabs.length > 0) {
-            try {
-              await chrome.scripting.executeScript({
-                target: { tabId: tabs[0].id },
-                func: (updatedData) => {
-                  localStorage.setItem('bookmarkManagerData', JSON.stringify(updatedData));
-                },
-                args: [data]
-              });
-            } catch (scriptError) {
-              console.error('Error updating localStorage:', scriptError);
-            }
-          }
-          
-          console.log('Automatic backup completed');
-        }
-      }
-    } catch (error) {
-      console.error('Error during automatic backup:', error);
-    }
-  }
-});
-
-// Initialize backup alarm on startup
-chrome.runtime.onStartup.addListener(() => {
-  chrome.alarms.create('dailyBackup', {
-    delayInMinutes: 1,
-    periodInMinutes: 60 // Check every hour
-  });
-});
-
-// Also create alarm on install
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.alarms.create('dailyBackup', {
-    delayInMinutes: 1,
-    periodInMinutes: 60 // Check every hour
-  });
-});
-
-// Handle manual backup requests
+// Handle backup requests. The page decides when an automatic backup is due: the bookmarks
+// live in its localStorage, which this worker cannot read.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  let backup;
   if (message.action === 'createManualBackup') {
-    createManualBackup(message.data)
-      .then(sendResponse)
-      .catch(error => sendResponse({ error: error.message }));
-    return true;
+    backup = createBackup(message.data);
+  } else if (message.action === 'createAutomaticBackup') {
+    backup = createAutomaticBackup(message.data);
+  } else {
+    return;
   }
-});
 
-// Manual backup function (same as automatic backup)
-async function createManualBackup(data) {
-  // Manual backups use the same logic as automatic backups
-  return await createAutomaticBackup(data);
-}
+  backup.then(sendResponse).catch(error => sendResponse({ error: error.message }));
+  return true;
+});

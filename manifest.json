@@ -36,16 +36,12 @@
     "tabs",
     "windows",
     "tabGroups",
-    "downloads",
-    "alarms",
-    "storage",
-    "scripting"
+    "downloads"
   ],
   "host_permissions": [
     "https://www.google.com/*",
     "https://*.gstatic.com/*",
-    "https://api.github.com/*",
-    "https://raw.githubusercontent.com/*"
+    "https://api.github.com/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
