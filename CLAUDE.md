@@ -89,7 +89,7 @@ TheTab.Ninja is a Chrome browser extension that transforms the new tab page into
 - Background sync across devices via GitHub
 - Thumbnail management with selection states
 - Remove custom backgrounds with confirmation dialogs
-- `body.has-wallpaper` is set by `setBackground()`; panes and top bar use the `--panel` variable so that text stays legible
+- `body.has-wallpaper` is set by `setBackground()`; panes, top bar and collections use `--panel` / `--collection` so that text stays legible
 
 #### Modern Settings UI Architecture
 - Card-based design with clean visual hierarchy and sections
@@ -99,7 +99,7 @@ TheTab.Ninja is a Chrome browser extension that transforms the new tab page into
 - Responsive design that works on all screen sizes
 - Hover effects and smooth transitions for better user experience
 - External CSS architecture for better maintainability and performance
-- Buttons use one green: `--green` / `--green-hover`, and `--green-text` for text and icons (top of `styles.css`)
+- All colours are variables at the top of `styles.css` (`--page`, `--card`, `--text`, `--line`, `--green`...). `body.dark-mode` only changes their values: use a variable in new rules instead of writing a dark version. `popup.css` works the same way with its own names
 
 ## Data Structure
 

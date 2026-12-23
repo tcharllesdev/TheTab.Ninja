@@ -2111,12 +2111,6 @@ function createCollectionElement(collection, options = {}) {
   if (!isSearch && collection.spaces && collection.spaces.length > 1) {
     const spacesIndicator = document.createElement("span");
     spacesIndicator.className = "spaces-indicator";
-    spacesIndicator.style.cssText = `
-      font-size: 12px; 
-      color: ${document.body.classList.contains("dark-mode") ? "#999" : "#666"}; 
-      margin-left: 10px;
-      font-weight: normal;
-    `;
     const visibleSpaces = collection.spaces.filter((s) => s !== "Bookmarks");
     if (visibleSpaces.length > 0) {
       spacesIndicator.textContent = `(${visibleSpaces.join(", ")})`;
@@ -5626,6 +5620,15 @@ function spaceDragLeave(e) {
   }
 }
 
+function showSpaceFeedback(text, color) {
+  const feedback = document.createElement("div");
+  feedback.className = "space-feedback";
+  feedback.style.backgroundColor = color;
+  feedback.textContent = text;
+  document.body.appendChild(feedback);
+  setTimeout(() => feedback.remove(), 3000);
+}
+
 function spaceDropHandler(e) {
   console.log("Drop handler called!"); // Debug log
   e.preventDefault();
@@ -5661,51 +5664,15 @@ function spaceDropHandler(e) {
       saveToLocalStorage();
       renderCollections();
 
-      // Visa bekräftelse
-      const feedback = document.createElement("div");
-      feedback.style.cssText = `
-                position: fixed;
-                top: 20px;
-                right: 20px;
-                background: #4CAF50;
-                color: white;
-                padding: 12px 20px;
-                border-radius: 6px;
-                z-index: 10000;
-                font-size: 14px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-            `;
-      feedback.textContent = `"${collection.name}" added to "${targetSpaceName}"`;
-      document.body.appendChild(feedback);
-
-      setTimeout(() => {
-        if (feedback.parentNode) {
-          feedback.parentNode.removeChild(feedback);
-        }
-      }, 3000);
+      showSpaceFeedback(
+        `"${collection.name}" added to "${targetSpaceName}"`,
+        "var(--green)",
+      );
     } else {
-      // Visa att space redan finns
-      const feedback = document.createElement("div");
-      feedback.style.cssText = `
-                position: fixed;
-                top: 20px;
-                right: 20px;
-                background: #FF9800;
-                color: white;
-                padding: 12px 20px;
-                border-radius: 6px;
-                z-index: 10000;
-                font-size: 14px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-            `;
-      feedback.textContent = `"${collection.name}" already in "${targetSpaceName}"`;
-      document.body.appendChild(feedback);
-
-      setTimeout(() => {
-        if (feedback.parentNode) {
-          feedback.parentNode.removeChild(feedback);
-        }
-      }, 2000);
+      showSpaceFeedback(
+        `"${collection.name}" already in "${targetSpaceName}"`,
+        "#5a6268",
+      );
     }
   }
 }
