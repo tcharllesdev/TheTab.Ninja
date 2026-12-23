@@ -89,6 +89,7 @@ TheTab.Ninja is a Chrome browser extension that transforms the new tab page into
 - Background sync across devices via GitHub
 - Thumbnail management with selection states
 - Remove custom backgrounds with confirmation dialogs
+- `body.has-wallpaper` is set by `setBackground()`; panes and top bar use the `--panel` variable so that text stays legible
 
 #### Modern Settings UI Architecture
 - Card-based design with clean visual hierarchy and sections
@@ -98,6 +99,7 @@ TheTab.Ninja is a Chrome browser extension that transforms the new tab page into
 - Responsive design that works on all screen sizes
 - Hover effects and smooth transitions for better user experience
 - External CSS architecture for better maintainability and performance
+- Buttons use one green: `--green` / `--green-hover`, and `--green-text` for text and icons (top of `styles.css`)
 
 ## Data Structure
 
@@ -219,6 +221,7 @@ This is a pure client-side Chrome extension with no build process or external de
 - `handleZenKeyboard()` - Keyboard navigation in zen mode
 
 #### Collection Management (`bm.js`)
+- `openCollectionMenu()` - The "⋯" menu of a collection (native popover). The header itself only has open, add and "⋯"; new actions belong in the menu
 - `getSortComparator()` - Returns sorting function based on user preference
 - `addBookmark()` - Enhanced dialog for creating bookmarks
 - `editBookmark()` - Enhanced dialog for editing bookmarks
@@ -334,7 +337,7 @@ When modifying data structures, ensure backward compatibility in:
 ### Collection Sorting Implementation
 - Update `getSortComparator()` for new sorting methods
 - Disable drag-and-drop when sort order is not "userdefined"
-- Hide move up/down buttons when not in user-defined mode
+- "Move up/down" in the collection menu is left out when not in user-defined mode
 - Ensure `collectionSortOrder` syncs properly via GitHub
 
 ## Important Notes

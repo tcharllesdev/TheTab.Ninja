@@ -210,14 +210,18 @@ function getWebSearch(searchTerm) {
   return target && { ...target, query: searchTerm.slice(1).trim() };
 }
 
-function showSearchMessage(text) {
+const SEARCH_ICON = '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>';
+const FOLDER_ICON =
+  '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>';
+
+// Shown in the place of the collections
+function showMessage(text, icon = SEARCH_ICON) {
   const message = document.createElement("div");
   message.className = "search-empty-state";
   message.innerHTML = `
     <div>
       <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="11" cy="11" r="8"/>
-        <path d="m21 21-4.3-4.3"/>
+        ${icon}
       </svg>
     </div>
     <p></p>
@@ -245,7 +249,7 @@ function applyFilter(searchTerm) {
 
   const webSearch = getWebSearch(trimmed);
   if (webSearch) {
-    showSearchMessage(
+    showMessage(
       webSearch.query
         ? `Press Enter to search ${webSearch.name} for "${webSearch.query}".`
         : `Type what you want to search on ${webSearch.name}.`,
@@ -353,7 +357,7 @@ function applyFilter(searchTerm) {
   collectionsContainer.innerHTML = "";
 
   if (matchedCollectionResults.length === 0) {
-    showSearchMessage(
+    showMessage(
       `No collections or bookmarks found matching "${trimmed}".`,
     );
     updateTopBarForSearch(trimmed, 0, 0);
@@ -376,6 +380,7 @@ function applyFilter(searchTerm) {
 
 // Global funktion för att sätta bakgrundsbild
 function setBackground(imageName, type = "predefined") {
+  document.body.classList.toggle("has-wallpaper", imageName !== "wp_none.png");
   if (type === "custom") {
     // För anpassade bilder, imageName är redan en data URL
     document.body.style.backgroundImage = `url("${imageName}")`;
@@ -517,7 +522,8 @@ document.addEventListener("DOMContentLoaded", () => {
   backgroundImages.forEach((imageName) => {
     const thumbnailImg = document.createElement("img");
     thumbnailImg.src = `${imageName}`; // Sökväg till miniatyrbilden
-    thumbnailImg.alt = `Bakgrundsbild ${imageName}`;
+    thumbnailImg.alt =
+      imageName === "wp_none.png" ? "No background image" : "Background image";
     thumbnailImg.className = "background-thumbnail";
     thumbnailImg.dataset.imageName = imageName; // Lagra bildnamnet i data-attributet
 
@@ -548,7 +554,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Avmarkera alla custom thumbnails
       document
-        .querySelectorAll(".custom-background-thumbnail")
+        .querySelectorAll(".custom-thumbnail")
         .forEach((thumb) => {
           thumb.classList.remove("selected");
         });
@@ -611,6 +617,7 @@ function initCustomBackgrounds() {
     const customImage = customData.customImages[customData.activeImageId];
     if (customImage) {
       setBackground(customImage.dataUrl, "custom");
+      updateThumbnailSelection(customImage.id, "custom");
     }
   }
 }
@@ -653,11 +660,13 @@ function createCustomThumbnail(image) {
   thumbnail.dataset.imageId = image.id;
 
   thumbnail.innerHTML = `
-        <img src="${image.dataUrl}" alt="${image.name}">
+        <img>
         <div class="custom-thumbnail-overlay">
-            <button class="remove-custom-bg" title="Ta bort">×</button>
+            <button class="remove-custom-bg" title="Remove">×</button>
         </div>
     `;
+  thumbnail.querySelector("img").src = image.dataUrl;
+  thumbnail.querySelector("img").alt = image.name;
 
   // Event listener för att sätta bakgrund (klick på bilden)
   thumbnail.addEventListener("click", (e) => {
@@ -686,13 +695,12 @@ async function handleCustomBackgroundUpload(event) {
 
   // Validera filtyp
   if (!file.type.match(/image\/(jpeg|png)/)) {
-    alert("Endast JPEG och PNG-filer är tillåtna.");
+    alert("Only JPEG and PNG files can be used.");
     return;
   }
 
-  // Validera filstorlek (max 5MB innan komprimering)
-  if (file.size > 5 * 1024 * 1024) {
-    alert("Filen är för stor. Maximal storlek är 5MB.");
+  if (file.size > 20 * 1024 * 1024) {
+    alert("The file is too large. The limit is 20 MB.");
     return;
   }
 
@@ -700,20 +708,13 @@ async function handleCustomBackgroundUpload(event) {
     // Komprimera och konvertera bilden
     const compressedDataUrl = await compressImage(file);
 
-    // Kontrollera slutlig storlek (max 500KB efter komprimering)
-    const sizeInBytes = compressedDataUrl.length * 0.75; // approximation för base64
-    if (sizeInBytes > 500 * 1024) {
-      alert("Bilden är för stor efter komprimering. Prova med en mindre bild.");
-      return;
-    }
-
     // Spara den anpassade bakgrundsbilden
     const customData = loadCustomBackgrounds();
 
     // Kontrollera max antal bilder (5)
     if (Object.keys(customData.customImages).length >= 5) {
       alert(
-        "Du kan ha max 5 anpassade bakgrundsbilder. Ta bort en befintlig först.",
+        "You can have up to 5 custom background images. Remove one first.",
       );
       return;
     }
@@ -730,6 +731,9 @@ async function handleCustomBackgroundUpload(event) {
 
     saveCustomBackgrounds(customData);
     renderCustomBackgroundThumbnails();
+    if (customData.activeBackground === "custom") {
+      updateThumbnailSelection(customData.activeImageId, "custom");
+    }
 
     // Återställ file input
     event.target.value = "";
@@ -737,11 +741,14 @@ async function handleCustomBackgroundUpload(event) {
     console.log("Anpassad bakgrundsbild uppladdad:", imageName);
   } catch (error) {
     console.error("Fel vid bilduppladdning:", error);
-    alert("Ett fel uppstod vid bilduppladdning. Försök igen.");
+    alert("The image could not be saved. Try another one.");
   }
 }
 
-function compressImage(file, maxWidth = 800, quality = 0.8) {
+// Sharp enough for a full screen, small enough for five of them to fit in localStorage
+const MAX_WALLPAPER_LENGTH = 540 * 1024; // characters of the data URL, about 400 KB
+
+function compressImage(file, maxWidth = 1920) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const canvas = document.createElement("canvas");
@@ -763,7 +770,16 @@ function compressImage(file, maxWidth = 800, quality = 0.8) {
       ctx.drawImage(img, 0, 0, width, height);
 
       // Konvertera till data URL med komprimering
-      const dataUrl = canvas.toDataURL("image/jpeg", quality);
+      let quality = 0.85;
+      let dataUrl = canvas.toDataURL("image/jpeg", quality);
+      while (dataUrl.length > MAX_WALLPAPER_LENGTH && quality > 0.45) {
+        quality -= 0.15;
+        dataUrl = canvas.toDataURL("image/jpeg", quality);
+      }
+      if (dataUrl.length > MAX_WALLPAPER_LENGTH && maxWidth > 800) {
+        compressImage(file, maxWidth * 0.75).then(resolve, reject);
+        return;
+      }
       resolve(dataUrl);
     };
 
@@ -804,27 +820,13 @@ function setCustomBackground(imageId) {
   // Uppdatera localStorage för kompatibilitet
   localStorage.setItem("backgroundImage", "custom_" + imageId);
 
-  // Markera thumbnail som vald - avmarkera alla först
-  document.querySelectorAll(".background-thumbnail").forEach((thumb) => {
-    thumb.classList.remove("selected");
-  });
-
-  // Markera den valda anpassade thumbnail
-  const customThumbnail = document.querySelector(
-    `[data-image-id="${imageId}"]`,
-  );
-  if (customThumbnail) {
-    customThumbnail.classList.add("selected");
-    console.log("Markerade anpassad thumbnail som vald:", imageId);
-  } else {
-    console.warn("Kunde inte hitta thumbnail för:", imageId);
-  }
+  updateThumbnailSelection(imageId, "custom");
 }
 
 function removeCustomBackground(imageId) {
   console.log("removeCustomBackground called for:", imageId);
 
-  if (!confirm("Är du säker på att du vill ta bort denna bakgrundsbild?")) {
+  if (!confirm("Remove this background image?")) {
     console.log("User cancelled removal");
     return;
   }
@@ -835,7 +837,7 @@ function removeCustomBackground(imageId) {
     // Kontrollera att bilden finns
     if (!customData.customImages[imageId]) {
       console.error("Bilden hittades inte:", imageId);
-      alert("Bilden kunde inte hittas.");
+      alert("The image was not found.");
       return;
     }
 
@@ -851,39 +853,23 @@ function removeCustomBackground(imageId) {
       customData.activeBackground = "predefined";
       customData.activeImageId = null;
 
-      // Sätt första fördefinierade bakgrundsbilden som standard
-      const backgroundImages = [
-        "wp_none.png",
-        "wp_img01.png",
-        "wp_img02.png",
-        "wp_img03.png",
-        "wp_img05.png",
-        "wp_img06.png",
-        "wp_img07.png",
-        "wp_img08.png",
-        "wp_img09.png",
-        "wp_img10.png",
-        "wp_img11.png",
-        "wp_img12.png",
-        "wp_img13.png",
-        "wp_img14.png",
-        "wp_img15.png",
-      ];
-
-      if (backgroundImages.length > 0) {
-        setBackground(backgroundImages[0]);
-        localStorage.setItem("backgroundImage", backgroundImages[0]);
-      }
+      setBackground("wp_none.png");
+      localStorage.setItem("backgroundImage", "wp_none.png");
       console.log("Bytte till standard bakgrundsbild");
     }
 
     saveCustomBackgrounds(customData);
     renderCustomBackgroundThumbnails();
+    if (customData.activeBackground === "custom") {
+      updateThumbnailSelection(customData.activeImageId, "custom");
+    } else {
+      updateThumbnailSelection(localStorage.getItem("backgroundImage"));
+    }
 
     console.log("Anpassad bakgrundsbild borttagen framgångsrikt:", imageId);
   } catch (error) {
     console.error("Fel vid borttagning av bakgrundsbild:", error);
-    alert("Ett fel uppstod vid borttagning av bakgrundsbilden.");
+    alert("The background image could not be removed.");
   }
 }
 
@@ -1855,9 +1841,25 @@ function renameEverythingSpace(data) {
   }
 }
 
-const svgInbox = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 309.197 309.197" xml:space="preserve" style="width:1em;height:1em" fill="currentColor"><path d="M120.808 10.036h67.581v100.671h54.559l-88.351 100.88-88.351-100.882h54.562z"/><path d="M260.002 176.673v73.289H49.195v-73.289H0v122.488h309.197V176.673z"/></svg>`;
+function getIconSvg(paths) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+}
 
-const svgOutbox = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 309.197 309.197" xml:space="preserve" style="width:1em;height:1em" fill="currentColor"><path d="M120.808 211.587h67.581V110.916h54.559l-88.351-100.88-88.351 100.882h54.562z"/><path d="M260.002 176.673v73.289H49.195v-73.289H0v122.488h309.197V176.673z"/></svg>`;
+const ICONS = {
+  open: getIconSvg(
+    '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  ),
+  add: getIconSvg('<path d="M5 12h14"/><path d="M12 5v14"/>'),
+  more: getIconSvg(
+    '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  ),
+  edit: getIconSvg(
+    '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  ),
+  delete: getIconSvg(
+    '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  ),
+};
 
 // Uppdaterad renderCollections funktion
 // Function to get sort comparator based on current sort order
@@ -1969,6 +1971,14 @@ function renderCollections(forceNormal = false) {
   const sortedCollections = getVisibleCollections();
 
   updateTopBarInfo(currentSpace, sortedCollections);
+
+  if (sortedCollections.length === 0) {
+    showMessage(
+      'This space is empty. Click "+ New collection", or drag a window or a tab group here.',
+      FOLDER_ICON,
+    );
+    return;
+  }
 
   sortedCollections.forEach((collection) => {
     const collectionElement = createCollectionElement(collection, {
@@ -2095,6 +2105,7 @@ function createCollectionElement(collection, options = {}) {
   // Collection Title
   const title = document.createElement("h2");
   title.textContent = collection.name;
+  title.title = collection.name;
 
   // Spaces indicator (shown only in normal mode when collection belongs to multiple spaces)
   if (!isSearch && collection.spaces && collection.spaces.length > 1) {
@@ -2116,88 +2127,48 @@ function createCollectionElement(collection, options = {}) {
   // Toggle Button
   const toggleBtn = document.createElement("button");
   toggleBtn.className = "toggle-collection";
+  toggleBtn.title = "Open/close collection";
   toggleBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down-icon lucide-chevron-down"><path d="m6 9 6 6 6-6"/></svg>`;
 
   // Action Buttons
   const actions = document.createElement("div");
   actions.className = "collection-actions";
 
-  const buttons = [
-    {
-      className: "launch-collection",
-      text: "🚀",
-      title: "Open bookmarks in a Chrome group",
-      action: () => launchCollection(collection.id),
-    },
-    {
-      className: "openall-collection",
-      icon: "outbox",
-      title: "Open bookmarks in this collection",
-      action: () => launchAllTabs(collection.id),
-    },
-    {
-      className: "fetch-alltabs",
-      icon: "inbox",
-      title: "Get all Chrome tabs",
-      action: () => fetchAllTabs(collection.id),
-    },
-    {
-      className: "add-bookmark",
-      text: "+",
-      title: "Create bookmark",
-      action: () => addBookmark(collection.id),
-    },
-    {
-      className: "edit-collection",
-      text: "✏️",
-      title: "Edit collection",
-      action: () => editCollection(collection.id),
-    },
-    {
-      className: "edit-spaces",
-      text: "🏷️",
-      title: "Manage spaces for this collection",
-      action: () => editCollectionSpaces(collection.id),
-    },
-    ...(!isSearch && bookmarkManagerData.collectionSortOrder === "userdefined"
-      ? [
-          {
-            className: "move-collection",
-            text: "▲",
-            title: "Move collection up",
-            action: () => moveCollection(collection.id, -1),
-          },
-          {
-            className: "move-collection",
-            text: "▼",
-            title: "Move collection down",
-            action: () => moveCollection(collection.id, 1),
-          },
-        ]
-      : []),
-    {
-      className: "delete-collection",
-      text: "🗑️",
-      title: "Delete collection",
-      action: () => deleteCollection(collection.id),
-    },
-  ];
+  const createActionButton = (className, icon, label) => {
+    const button = document.createElement("button");
+    button.className = `collection-button ${className}`;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.innerHTML = icon;
+    actions.appendChild(button);
+    return button;
+  };
 
-  buttons.forEach((btnConfig) => {
-    const btn = document.createElement("button");
-    btn.className = `collection-button ${btnConfig.className}`;
-    btn.title = btnConfig.title;
-    btn.addEventListener("click", btnConfig.action);
+  createActionButton(
+    "openall-collection",
+    ICONS.open,
+    "Open all bookmarks",
+  ).addEventListener("click", () => launchAllTabs(collection.id));
 
-    if (btnConfig.icon === "inbox") {
-      btn.innerHTML = svgInbox;
-    } else if (btnConfig.icon === "outbox") {
-      btn.innerHTML = svgOutbox;
-    } else {
-      btn.textContent = btnConfig.text;
-    }
+  createActionButton(
+    "add-bookmark",
+    ICONS.add,
+    "Create bookmark",
+  ).addEventListener("click", () => addBookmark(collection.id));
 
-    actions.appendChild(btn);
+  const menuButton = createActionButton(
+    "collection-menu",
+    ICONS.more,
+    "More actions",
+  );
+  menuButton.setAttribute("aria-haspopup", "menu");
+  let wasMenuOpen = false; // the browser closes the menu before the click arrives
+  menuButton.addEventListener("pointerdown", () => {
+    wasMenuOpen = menuButton.getAttribute("aria-expanded") === "true";
+  });
+  menuButton.addEventListener("click", () => {
+    if (!wasMenuOpen) openCollectionMenu(menuButton, collection.id, isSearch);
+    wasMenuOpen = false;
   });
 
   // Build header
@@ -2237,7 +2208,7 @@ function createCollectionElement(collection, options = {}) {
     emptyMsg.className = "empty-collection-message";
     emptyMsg.textContent = isSearch
       ? "No matching bookmarks in this collection"
-      : "Drag bookmarks here";
+      : "Drag bookmarks or tabs here";
     emptyMsg.dataset.collectionId = collection.id;
     bookmarksContainer.appendChild(emptyMsg);
   }
@@ -2252,6 +2223,101 @@ function createCollectionElement(collection, options = {}) {
   addCollectionDragListeners(collectionElement);
 
   return collectionElement;
+}
+
+function openCollectionMenu(button, collectionId, isSearch) {
+  const visible = getVisibleCollections();
+  const index = visible.findIndex((c) => c.id === collectionId);
+  const canMove =
+    !isSearch && bookmarkManagerData.collectionSortOrder === "userdefined";
+
+  const groups = [
+    [
+      ["launch-collection", "Open as tab group", launchCollection],
+      ["fetch-alltabs", "Save all open tabs here", fetchAllTabs],
+    ],
+    [
+      ["edit-collection", "Edit collection", editCollection],
+      ["edit-spaces", "Manage spaces", editCollectionSpaces],
+    ],
+    canMove
+      ? [
+          ["move-up", "Move up", (id) => moveCollection(id, -1), index <= 0],
+          [
+            "move-down",
+            "Move down",
+            (id) => moveCollection(id, 1),
+            index === visible.length - 1,
+          ],
+        ]
+      : [],
+    [["delete-collection", "Delete collection", deleteCollection]],
+  ];
+
+  const menu = document.createElement("div");
+  menu.className = "action-menu";
+  menu.popover = "auto"; // closes with Esc or a click outside, and is never cut by the page
+  menu.setAttribute("role", "menu");
+
+  groups.forEach((group) => {
+    group.forEach(([className, label, action, isDisabled], position) => {
+      const item = document.createElement("button");
+      item.className = `action-menu-item ${className}`;
+      item.classList.toggle("starts-group", position === 0);
+      item.setAttribute("role", "menuitem");
+      item.textContent = label;
+      item.disabled = !!isDisabled;
+      item.addEventListener("click", () => {
+        menu.hidePopover();
+        action(collectionId);
+        // Moving draws the collections again: keep the focus on the same one
+        if (document.activeElement === document.body) {
+          document
+            .querySelector(
+              `.collection[data-collection-id="${collectionId}"] .collection-menu`,
+            )
+            ?.focus();
+        }
+      });
+      menu.appendChild(item);
+    });
+  });
+
+  menu.addEventListener("keydown", (e) => {
+    e.stopPropagation(); // Esc also has a meaning in zen mode
+    if (e.key === "Tab") {
+      e.preventDefault();
+      menu.hidePopover();
+      return;
+    }
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const items = [...menu.querySelectorAll("button:not(:disabled)")];
+    const next = items.indexOf(document.activeElement) + step;
+    items[(next + items.length) % items.length].focus();
+  });
+
+  const collectionsContainer = document.getElementById("collections");
+  const close = () => menu.hidePopover();
+  collectionsContainer.addEventListener("scroll", close);
+  menu.addEventListener("toggle", (e) => {
+    button.setAttribute("aria-expanded", e.newState === "open");
+    if (e.newState !== "closed") return;
+    collectionsContainer.removeEventListener("scroll", close);
+    menu.remove();
+  });
+
+  document.body.appendChild(menu);
+  menu.showPopover();
+
+  // Below the button, or above it when there is no room
+  const anchor = button.getBoundingClientRect();
+  const { width, height } = menu.getBoundingClientRect();
+  const isAbove = anchor.bottom + 4 + height > window.innerHeight;
+  menu.style.left = `${Math.max(8, anchor.right - width)}px`;
+  menu.style.top = `${Math.max(8, isAbove ? anchor.top - 4 - height : anchor.bottom + 4)}px`;
+  menu.querySelector("button:not(:disabled)").focus();
 }
 
 function launchAllTabs(collectionId) {
@@ -2360,11 +2426,13 @@ function createBookmarkElement(bookmark, collectionId) {
 
   const editIcon = document.createElement("span");
   editIcon.className = "edit-icon";
-  editIcon.textContent = "✏️";
+  editIcon.title = "Edit bookmark";
+  editIcon.innerHTML = ICONS.edit;
 
   const deleteIcon = document.createElement("span");
   deleteIcon.className = "delete-icon";
-  deleteIcon.textContent = "🗑️";
+  deleteIcon.title = "Delete bookmark";
+  deleteIcon.innerHTML = ICONS.delete;
 
   const bookmarkText = document.createElement("div");
   bookmarkText.className = "bookmark-text";
@@ -4093,7 +4161,7 @@ async function fetchChromeTabs() {
       contentDiv.innerHTML = "";
 
       if (response && response.length > 0) {
-        response.forEach((windowData) => {
+        response.forEach((windowData, windowIndex) => {
           const windowDiv = document.createElement("div");
           windowDiv.className = "window";
 
@@ -4112,7 +4180,8 @@ async function fetchChromeTabs() {
 
           const windowTitle = document.createElement("h2");
           windowTitle.className = "window-title";
-          windowTitle.textContent = `Chrome Window ID: ${windowData.windowId} (${windowData.tabs.length} tabs)`;
+          const tabCount = windowData.tabs.length;
+          windowTitle.textContent = `Window ${windowIndex + 1} (${tabCount} ${tabCount === 1 ? "tab" : "tabs"})`;
 
           const svgIcon = document.createElementNS(
             "http://www.w3.org/2000/svg",
@@ -4691,23 +4760,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Open backup folder button
   document
     .getElementById("openBackupFolder")
-    .addEventListener("click", async () => {
-      try {
-        const folderName = bookmarkManagerData.autoBackup.customFolderName;
-        if (folderName) {
-          alert(
-            `Backup folder: Downloads/${folderName}/\n\nOpen your Downloads folder and look for the "${folderName}" subfolder.`,
-          );
-        } else {
-          alert(
-            "Backup folder: Downloads/\n\nBackups are saved directly to your Downloads folder.",
-          );
-        }
-      } catch (error) {
-        console.error("Error opening backup folder:", error);
-        alert("Error: Could not determine backup folder location.");
-      }
-    });
+    .addEventListener("click", () => chrome.downloads.showDefaultFolder());
 
   // GitHub settings event listeners
   document.getElementById("githubUsername").addEventListener("change", (e) => {
@@ -5235,10 +5288,19 @@ function renderSpaces() {
       spaceItem.classList.add("active");
     }
 
-    spaceItem.innerHTML = `
-            <span class="space-name">${spaceName}</span>
-            ${activeSpaces.length > 1 ? '<button class="delete-space-btn" data-space="' + spaceName + '">×</button>' : ""}
-        `;
+    const nameElement = document.createElement("span");
+    nameElement.className = "space-name";
+    nameElement.textContent = spaceName;
+    nameElement.title = spaceName;
+    spaceItem.appendChild(nameElement);
+
+    if (activeSpaces.length > 1) {
+      const deleteButton = document.createElement("button");
+      deleteButton.className = "delete-space-btn";
+      deleteButton.title = "Delete space";
+      deleteButton.textContent = "×";
+      spaceItem.appendChild(deleteButton);
+    }
 
     // Add click listener for space selection
     spaceItem.addEventListener("click", (e) => {
@@ -5798,7 +5860,7 @@ function updateZenDateTime() {
     const timeOptions = {
       hour: "2-digit",
       minute: "2-digit",
-      hour12: false,
+      hourCycle: "h23",
     };
     const dateOptions = {
       weekday: "long",
@@ -5807,8 +5869,8 @@ function updateZenDateTime() {
       day: "numeric",
     };
 
-    timeElement.textContent = now.toLocaleTimeString("sv-SE", timeOptions);
-    dateElement.textContent = now.toLocaleDateString("sv-SE", dateOptions);
+    timeElement.textContent = now.toLocaleTimeString([], timeOptions);
+    dateElement.textContent = now.toLocaleDateString([], dateOptions);
   }
 }
 

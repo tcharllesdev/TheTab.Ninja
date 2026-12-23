@@ -1,3 +1,15 @@
+:root {
+  --green: #2e7d32; /* buttons, with white text */
+  --green-hover: #1b5e20;
+  --green-text: #2e7d32; /* text and icons */
+  --panel: rgba(255, 255, 255, 0.85); /* side panes and top bar, over a wallpaper */
+}
+
+body.dark-mode {
+  --green-text: #66bb6a;
+  --panel: rgba(51, 51, 51, 0.85);
+}
+
 html,
 body {
   height: 100%;
@@ -118,12 +130,6 @@ body {
     margin: 0;
   }
 
-  /* Make bookmarks more mobile-friendly */
-  .bookmark {
-    width: calc(50% - 10px);
-    height: 90px;
-  }
-
   /* Fix topBar layout on mobile - single row */
   #topBar {
     flex-direction: row;
@@ -238,6 +244,8 @@ body.zen-mode {
   position: relative;
   display: flex;
   flex-direction: column;
+  background-color: var(--panel);
+  backdrop-filter: blur(12px);
   z-index: 1010; /* H�gre �n zenSearchContainer (500) f�r att alltid ligga �verst */
 }
 
@@ -254,8 +262,6 @@ body.zen-mode {
   width: 60px;
   min-width: 60px;
   max-width: 60px;
-  background-color: transparent !important;
-  backdrop-filter: none !important;
   padding: 0px;
 }
 
@@ -267,6 +273,7 @@ body.zen-mode {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0; /* a long title must not push the right pane off the screen */
   min-height: 0;
 }
 
@@ -292,7 +299,7 @@ body.zen-mode {
 }
 
 #addCollection {
-  background-color: #2e7d32;
+  background-color: var(--green);
   border: 1px solid rgba(255, 255, 255, 0.15);
   color: #ffffff;
   padding: 8px 16px;
@@ -318,7 +325,7 @@ body.zen-mode {
 }
 
 #addCollection:hover {
-  background-color: #1b5e20;
+  background-color: var(--green-hover);
   transform: translateY(-1px);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.26);
 }
@@ -346,6 +353,19 @@ body.dark-mode #addCollection:hover {
 .collection-title-area {
   display: flex;
   align-items: center;
+  min-width: 0;
+}
+
+.collection-title-area h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drag-handle,
+.toggle-collection,
+.collection-actions {
+  flex-shrink: 0;
 }
 
 .bookmarks-wrapper {
@@ -360,8 +380,8 @@ body.dark-mode #addCollection:hover {
 }
 
 .bookmarks {
-  display: flex !important; /* Force flex to override any inline styles initially */
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
   gap: 10px;
   min-height: 0; /* Changed from 50px to allow proper collapsing with grid transition */
   overflow: hidden; /* Needed for the animation to clip content */
@@ -375,9 +395,8 @@ body.dark-mode #addCollection:hover {
 .bookmark {
   border: 1px solid #ddd;
   padding: 12px;
-  max-width: 260px;
   height: 32px;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.6);
   backdrop-filter: blur(1px);
   position: relative;
   cursor: pointer;
@@ -450,20 +469,23 @@ body.dark-mode #addCollection:hover {
 .bookmark .edit-icon,
 .bookmark .delete-icon {
   position: absolute;
-  bottom: 2px;
-  cursor: pointer;
+  top: calc(50% - 13px);
+  width: 26px;
+  height: 26px;
   opacity: 0;
-  transition: opacity 0.3s;
 }
 .bookmark .edit-icon {
-  right: 25px;
+  right: 34px;
 }
 .bookmark .delete-icon {
-  right: 5px;
+  right: 6px;
 }
 .bookmark:hover .edit-icon,
 .bookmark:hover .delete-icon {
   opacity: 1;
+}
+.bookmark:hover .bookmark-text {
+  margin-right: 52px; /* room for the two icons */
 }
 .drag-handle {
   cursor: move;
@@ -484,22 +506,109 @@ body.dark-mode .drag-handle {
 }
 .collection-actions {
   display: flex;
-  gap: 5px;
-  opacity: 0;
-  transition: opacity 0.3s;
+  gap: 2px;
+  margin-left: 12px;
 }
-.collection:hover .collection-actions {
-  opacity: 1;
+.collection-button,
+.bookmark .edit-icon,
+.bookmark .delete-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: #5f5f5f;
+  cursor: pointer;
+  transition:
+    background-color 0.2s,
+    color 0.2s;
 }
 .collection-button {
-  padding: 5px 10px;
-  cursor: pointer;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+.collection-button:hover,
+.collection-button[aria-expanded="true"],
+.bookmark .edit-icon:hover,
+.bookmark .delete-icon:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+  color: #000;
+}
+.bookmark .delete-icon:hover {
+  color: #c62828;
+}
+
+.action-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  min-width: 190px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 10px;
+  background: #ffffff;
+  color: #2c3e50;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.action-menu-item {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
   border: none;
-  border-radius: 4px;
-  font-size: 14px;
-  transition:
-    background-color 0.3s,
-    color 0.3s;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.action-menu-item.starts-group:not(:first-child) {
+  margin-top: 13px;
+}
+.action-menu-item.starts-group:not(:first-child)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  margin-top: -15px;
+  border-top: 1px solid rgba(128, 128, 128, 0.25);
+}
+.action-menu-item:hover,
+.action-menu-item:focus-visible {
+  background: rgba(128, 128, 128, 0.15);
+  outline: none;
+}
+.action-menu-item:disabled {
+  background: none;
+  opacity: 0.4;
+  cursor: default;
+}
+.action-menu-item.delete-collection {
+  color: #c62828;
+}
+
+body.dark-mode .collection-button,
+body.dark-mode .bookmark .edit-icon,
+body.dark-mode .bookmark .delete-icon {
+  color: #aaa;
+}
+body.dark-mode .collection-button:hover,
+body.dark-mode .collection-button[aria-expanded="true"],
+body.dark-mode .bookmark .edit-icon:hover,
+body.dark-mode .bookmark .delete-icon:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+body.dark-mode .action-menu {
+  border-color: #444;
+  background: #2a2a2a;
+  color: #e0e0e0;
+}
+body.dark-mode .action-menu-item.delete-collection {
+  color: #f87171;
 }
 .toggle-collection {
   color: #333;
@@ -527,41 +636,13 @@ body.dark-mode .toggle-collection {
   padding: 0 10px;
   color: #fff; /* Ljus f�rg f�r m�rkt l�ge */
 }
-.add-bookmark {
-  background-color: #4caf50;
-  color: white;
-}
-.add-bookmark:hover {
-  background-color: #45a049;
-}
-.edit-collection {
-  background-color: #555555;
-  color: white;
-}
-.edit-collection:hover {
-  background-color: #444444;
-}
-.move-collection {
-  background-color: #f0f0f0;
-  color: #333;
-}
-.move-collection:hover {
-  background-color: #e0e0e0;
-}
-.delete-collection {
-  background-color: #f44336;
-  color: white;
-}
-.delete-collection:hover {
-  background-color: #da190b;
-}
 .empty-collection-message {
+  grid-column: 1 / -1;
+  box-sizing: border-box;
   padding: 20px;
   text-align: center;
-  background-color: #f0f0f0;
-  border: 2px dashed #ccc;
-  margin-top: 10px;
-  width: 100%;
+  background-color: rgba(128, 128, 128, 0.12);
+  border: 2px dashed rgba(128, 128, 128, 0.4);
   border-radius: 4px;
 }
 .drag-over {
@@ -863,16 +944,6 @@ body.dark-mode .group-drag-handle:hover {
 body.dark-mode .group-title {
   color: #d0d0d0;
 }
-body.dark-mode .collection-button {
-  background-color: rgba(4, 4, 4, 0.6);
-  color: #fff;
-}
-body.dark-mode .add-bookmark {
-  background-color: #2e7d32;
-}
-body.dark-mode .delete-collection {
-  background-color: #c62828;
-}
 .hidden {
   display: none !important;
 }
@@ -882,6 +953,8 @@ body.dark-mode .delete-collection {
   align-items: center;
   padding: 10px 24px 14px 24px;
   border-bottom: 1px solid rgba(0, 0, 0, 0.1);
+  background-color: var(--panel);
+  gap: 12px;
   position: relative;
   z-index: 1002;
 }
@@ -896,6 +969,15 @@ body.dark-mode #topBar {
   align-items: center;
   gap: 12px;
   min-height: 36px;
+}
+
+.topbar-left,
+.space-overview {
+  min-width: 0;
+}
+
+.topbar-right {
+  flex-shrink: 0;
 }
 
 .space-overview {
@@ -924,6 +1006,9 @@ body.dark-mode #topBar {
   color: #2c3e50;
   letter-spacing: -0.2px;
   line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .space-overview-divider {
@@ -959,6 +1044,14 @@ body.dark-mode .space-overview-meta {
   min-height: 0;
 }
 
+/* The name of the space matters more than the counters */
+@media only screen and (max-width: 1100px) {
+  .space-overview-divider,
+  .space-overview-meta {
+    display: none;
+  }
+}
+
 /* Override collections margin on mobile */
 @media only screen and (max-width: 768px) {
   #topBar {
@@ -986,7 +1079,7 @@ body.dark-mode .space-overview-meta {
 .import-button {
   display: inline-block;
   padding: 10px 15px;
-  background-color: #4caf50;
+  background-color: var(--green);
   color: white;
   border: none;
   border-radius: 4px;
@@ -999,7 +1092,7 @@ body.dark-mode .space-overview-meta {
 /* Specifik styling för label.import-button */
 label.import-button {
   display: inline-block;
-  background-color: #4caf50;
+  background-color: var(--green);
   color: white;
   padding: 10px 15px;
   border-radius: 4px;
@@ -1007,7 +1100,7 @@ label.import-button {
   transition: background-color 0.3s;
   margin: 5px;
   text-decoration: none;
-  border: 1px solid #4caf50; /* Lägg till border för konsistens */
+  border: 1px solid var(--green); /* Lägg till border för konsistens */
 }
 
 .delete-button {
@@ -1034,13 +1127,13 @@ body.dark-mode .delete-button:hover {
   background-color: #b71c1c; /* �nnu m�rkare r�d vid hover i dark mode */
 }
 .import-button:hover {
-  background-color: #45a049;
+  background-color: var(--green-hover);
 }
 
 /* Hover för label.import-button */
 label.import-button:hover {
-  background-color: #45a049;
-  border-color: #45a049;
+  background-color: var(--green-hover);
+  border-color: var(--green-hover);
 }
 
 body.dark-mode .import-button {
@@ -1091,6 +1184,11 @@ body.dark-mode a[href="https://kodar.ninja"]:hover {
   transition: all 0.15s ease;
 }
 
+.bookmarks > .placeholder {
+  box-sizing: border-box;
+  margin: 0;
+}
+
 body.dark-mode .placeholder {
   border-color: #666;
   background-color: rgba(255, 255, 255, 0.05);
@@ -1133,6 +1231,24 @@ body.dark-mode .collection:not(:last-child)::after {
   transform: translateY(1px);
   background: rgba(255, 255, 255, 0.15);
   backdrop-filter: blur(1px);
+}
+
+body.has-wallpaper .collection {
+  margin-bottom: 20px;
+  padding: 0 16px 16px 16px;
+}
+
+body.has-wallpaper .collection:not(.is-open) {
+  padding-bottom: 0;
+}
+
+body.has-wallpaper .collection::after {
+  display: none;
+}
+
+body.has-wallpaper:not(.dark-mode) .collection {
+  background: rgba(255, 255, 255, 0.75);
+  backdrop-filter: blur(8px);
 }
 
 /*.collection:hover {
@@ -1250,7 +1366,7 @@ body.dark-mode #collectionSortOrder {
   align-items: center;
   gap: 8px;
   padding: 10px 16px;
-  background: linear-gradient(135deg, #4caf50, #45a049);
+  background: var(--green);
   color: white;
   border: none;
   border-radius: 8px;
@@ -1265,7 +1381,7 @@ body.dark-mode #collectionSortOrder {
 }
 
 .help-button:hover {
-  background: linear-gradient(135deg, #45a049, #4caf50);
+  background: var(--green-hover);
   transform: translateY(-1px);
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
 }
@@ -1409,7 +1525,7 @@ body.dark-mode .help-button:hover {
 
 .setting-control input[type="checkbox"]:checked,
 .setting-checkbox:checked {
-  background: #4caf50;
+  background: var(--green);
 }
 
 .setting-control input[type="checkbox"]:checked::after,
@@ -1443,7 +1559,7 @@ body.dark-mode .help-button:hover {
 #backupFrequency:focus,
 #backupRetention:focus {
   outline: none;
-  border-color: #4caf50;
+  border-color: var(--green);
   box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.1);
 }
 
@@ -1461,7 +1577,7 @@ body.dark-mode .help-button:hover {
 
 .setting-input:focus {
   outline: none;
-  border-color: #4caf50;
+  border-color: var(--green);
   box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.1);
 }
 
@@ -1507,7 +1623,7 @@ body.dark-mode .help-button:hover {
 
 .form-input:focus {
   outline: none;
-  border-color: #4caf50;
+  border-color: var(--green);
   box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.1);
 }
 
@@ -1532,12 +1648,12 @@ body.dark-mode .help-button:hover {
 }
 
 .btn-primary {
-  background: #4caf50;
+  background: var(--green);
   color: white;
 }
 
 .btn-primary:hover {
-  background: #45a049;
+  background: var(--green-hover);
   transform: translateY(-1px);
 }
 
@@ -1631,7 +1747,7 @@ body.dark-mode .help-button:hover {
 
 .settings-header-icon,
 .settings-section-svg {
-  color: #4caf50;
+  color: var(--green-text);
   flex-shrink: 0;
 }
 
@@ -1672,8 +1788,8 @@ body.dark-mode .help-button:hover {
 }
 
 .settings-tab.active {
-  background: #4caf50;
-  border-color: #4caf50;
+  background: var(--green);
+  border-color: var(--green);
   color: #ffffff;
   box-shadow: 0 2px 8px rgba(76, 175, 80, 0.28);
 }
@@ -1735,7 +1851,7 @@ body.dark-mode .help-button:hover {
 .settings-author-link {
   font-size: 13px;
   font-weight: 500;
-  color: #4caf50;
+  color: var(--green-text);
   text-decoration: none;
 }
 
@@ -1784,7 +1900,7 @@ body.dark-mode .help-button:hover {
 
 .background-thumbnail.selected,
 .wallpaper-thumbnail.selected {
-  border-color: #4caf50;
+  border-color: var(--green);
   box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.25);
 }
 
@@ -1804,14 +1920,14 @@ body.dark-mode .help-button:hover {
 }
 
 .custom-upload-button:hover {
-  border-color: #4caf50;
+  border-color: var(--green);
   background-color: rgba(76, 175, 80, 0.08);
 }
 
 .upload-icon {
   font-size: 18px;
   font-weight: 700;
-  color: #4caf50;
+  color: var(--green-text);
   line-height: 1;
 }
 
@@ -1902,8 +2018,8 @@ body.dark-mode .settings-tab:hover {
 }
 
 body.dark-mode .settings-tab.active {
-  background: #4caf50;
-  border-color: #4caf50;
+  background: var(--green);
+  border-color: var(--green);
   color: #ffffff;
 }
 
@@ -1914,7 +2030,7 @@ body.dark-mode .setting-checkbox {
 
 body.dark-mode .setting-control input[type="checkbox"]:checked,
 body.dark-mode .setting-checkbox:checked {
-  background: #4caf50;
+  background: var(--green);
 }
 
 body.dark-mode .custom-upload-button {
@@ -1923,7 +2039,7 @@ body.dark-mode .custom-upload-button {
 }
 
 body.dark-mode .custom-upload-button:hover {
-  border-color: #4caf50;
+  border-color: var(--green);
   background-color: rgba(76, 175, 80, 0.15);
 }
 
@@ -1982,7 +2098,7 @@ body.dark-mode .setting-input {
 
 body.dark-mode .form-input:focus,
 body.dark-mode .setting-input:focus {
-  border-color: #4caf50;
+  border-color: var(--green);
   background: rgba(80, 80, 80, 0.9);
 }
 
@@ -2015,6 +2131,7 @@ body.dark-mode .danger-zone {
   display: flex;
   justify-content: center;
   align-items: center;
+  background-color: var(--panel);
   position: relative;
   z-index: 1003;
   transition: all 0.3s ease;
@@ -2069,6 +2186,7 @@ body.dark-mode .danger-zone {
 .search-icon {
   position: absolute;
   left: 14px;
+  z-index: 1; /* the field has its own background */
   color: #7f8c8d;
   pointer-events: none;
   transition: color 0.25s ease;
@@ -2142,154 +2260,6 @@ body.dark-mode .clear-search-btn:hover {
   background: rgba(255, 255, 255, 0.25);
   color: #fff;
 }
-#backgroundThumbnails {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  margin-top: 10px;
-}
-
-.background-thumbnail {
-  width: 100%;
-  height: 50px;
-  border: 2px solid transparent;
-  border-radius: 4px;
-  cursor: pointer;
-  object-fit: cover;
-  transition: border-color 0.3s;
-}
-
-.background-thumbnail:hover,
-.background-thumbnail.selected {
-  border-color: #007bff; /* Exempel p� f�rg f�r markerad/hover */
-  box-shadow: 0 0 5px rgba(0, 0, 0, 0.3); /* Valfri skuggeffekt */
-}
-
-/* Stilar f�r anpassade bakgrundsbilder */
-.wallpaper-section {
-  margin-bottom: 20px;
-}
-
-.wallpaper-section h4 {
-  margin: 10px 0 8px 0;
-  font-size: 14px;
-  color: #666;
-}
-
-body.dark-mode .wallpaper-section h4 {
-  color: #ccc;
-}
-
-#customBackgroundThumbnails {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  margin-top: 10px;
-}
-
-.custom-upload-button {
-  width: 100%;
-  height: 50px;
-  border: 2px dashed #007bff;
-  border-radius: 4px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 123, 255, 0.1);
-  transition: all 0.3s;
-}
-
-.custom-upload-button:hover {
-  background: rgba(0, 123, 255, 0.2);
-  border-color: #0056b3;
-}
-
-.upload-icon {
-  font-size: 20px;
-  color: #007bff;
-  line-height: 1;
-}
-
-.upload-text {
-  font-size: 8px;
-  color: #007bff;
-  margin-top: 2px;
-}
-
-.custom-thumbnail {
-  position: relative;
-}
-
-.custom-thumbnail img {
-  width: 100%;
-  height: 50px;
-  border: 2px solid transparent;
-  border-radius: 4px;
-  cursor: pointer;
-  object-fit: cover;
-  transition: border-color 0.3s;
-}
-
-.custom-thumbnail-overlay {
-  position: absolute;
-  top: 0;
-  right: 0;
-  opacity: 0;
-  transition: opacity 0.3s;
-  pointer-events: none;
-}
-
-.custom-thumbnail:hover .custom-thumbnail-overlay {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.custom-thumbnail:hover {
-  border-color: #007bff;
-  box-shadow: 0 0 8px rgba(0, 123, 255, 0.3);
-}
-
-.remove-custom-bg {
-  background: rgba(244, 67, 54, 0.9);
-  color: white;
-  border: none;
-  border-radius: 50%;
-  width: 20px;
-  height: 20px;
-  font-size: 14px;
-  font-weight: bold;
-  line-height: 1;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transform: translate(50%, -50%);
-  z-index: 10;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
-}
-
-.remove-custom-bg:hover {
-  background: rgba(244, 67, 54, 1);
-}
-
-/* Dark mode f�r anpassade bakgrundsbilder */
-body.dark-mode .custom-upload-button {
-  border-color: #4fc3f7;
-  background: rgba(79, 195, 247, 0.1);
-}
-
-body.dark-mode .custom-upload-button:hover {
-  background: rgba(79, 195, 247, 0.2);
-  border-color: #29b6f6;
-}
-
-body.dark-mode .upload-icon,
-body.dark-mode .upload-text {
-  color: #4fc3f7;
-}
-
 .tab-group-container {
   padding: 12px;
   cursor: move;
@@ -2359,7 +2329,7 @@ body.dark-mode .upload-text {
 
 .create-collection-btn {
   display: none;
-  background-color: #4caf50;
+  background-color: var(--green);
   color: white;
   border: none;
   border-radius: 4px;
@@ -2370,14 +2340,6 @@ body.dark-mode .upload-text {
 
 .group-header:hover .create-collection-btn {
   display: inline-block;
-}
-
-body.light-theme .collection-button svg {
-  color: #000; /* Ikoner blir svarta i ljust tema */
-}
-
-body.dark-theme .collection-button svg {
-  color: #fff; /* Ikoner blir vita i m�rkt tema */
 }
 
 .donation-button {
@@ -2424,7 +2386,7 @@ body.dark-theme .collection-button svg {
   bottom: 100%;
   left: 50%;
   transform: translateX(-50%) translateY(10px);
-  background-color: #4caf50;
+  background-color: var(--green);
   color: white;
   padding: 6px 12px;
   border-radius: 8px;
@@ -2662,7 +2624,7 @@ body.dark-mode .close-modal:hover {
 }
 
 .breadcrumb-collection {
-  color: #4caf50;
+  color: var(--green-text);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2736,14 +2698,14 @@ body.dark-mode .close-modal:hover {
 }
 
 .modal-space-option.is-checked {
-  border-color: #4caf50;
+  border-color: var(--green);
   background: rgba(76, 175, 80, 0.12);
 }
 
 .modal-space-option input[type="checkbox"] {
   width: 17px;
   height: 17px;
-  accent-color: #4caf50;
+  accent-color: var(--green);
   cursor: pointer;
   margin: 0;
 }
@@ -2975,7 +2937,7 @@ body.dark-mode .space-item.active {
 .add-space-btn {
   width: 36px;
   height: 36px;
-  background: rgba(76, 175, 80, 0.6);
+  background: var(--green);
   color: white;
   border: none;
   border-radius: 0 6px 6px 0;
@@ -2989,7 +2951,7 @@ body.dark-mode .space-item.active {
 }
 
 .add-space-btn:hover {
-  background: rgba(76, 175, 80, 0.8);
+  background: var(--green-hover);
   transform: scale(1.05);
 }
 
@@ -3026,6 +2988,9 @@ body.dark-mode .space-item.active {
 
 .space-name {
   flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .delete-space-btn {
@@ -3127,6 +3092,8 @@ body.dark-mode .space-item.drag-over {
   pointer-events: none;
   transition: all 0.6s cubic-bezier(0.4, 0, 0.2, 1);
   z-index: 1;
+  flex-direction: column;
+  white-space: nowrap;
 }
 
 body.zen-mode .zen-datetime-display {
@@ -3321,7 +3288,7 @@ body.dark-mode.zen-mode #zenSearchBox {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%) scale(0);
-  background: linear-gradient(135deg, #4caf50, #45a049);
+  background: var(--green);
   color: white;
   padding: 25px 35px;
   border-radius: 15px;

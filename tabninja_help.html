@@ -186,19 +186,17 @@
                     <li><strong>Or even easier:</strong> Drag an open tab from the right pane and drop it directly into a collection!</li>
                 </ul>
             </li>
-            <li><strong>Manage Collections:</strong> Hover over a collection's header to see the icons:
+            <li><strong>Manage Collections:</strong> Use the icons in a collection's header:
                 <ul>
-                    <li>🚀 <strong>Launch as Group:</strong> Opens all bookmarks in the collection in a new, neat tab group in Chrome.</li>
-                    <li>➕ <strong>Add Bookmark:</strong> Manual entry.</li>
-                    <li>✏️ <strong>Edit Name:</strong> Change the collection's name.</li>
-                    <li>🏷️ <strong>Manage Spaces:</strong> Link the collection to different workspaces (more on that below).</li>
-                    <li>🗑️ <strong>Delete:</strong> Removes the collection.</li>
+                    <li><strong>Open:</strong> Opens all bookmarks in the collection.</li>
+                    <li><strong>+:</strong> Adds a bookmark manually.</li>
+                    <li><strong>⋯:</strong> Open as a tab group, save all open tabs, edit, manage spaces, move up or down, and delete.</li>
                 </ul>
             </li>
         </ol>
         
         <h4>Using Spaces to Organize Collections</h4>
-        <p>Use <strong>Spaces</strong> to categorize your collections. In the left pane's "Spaces" tab, you can create different workspaces like "Personal," "Work," or "Studies." Then, using the 🏷️ icon on a collection, you can link it to one or more spaces, allowing you to easily filter your view.</p>
+        <p>Use <strong>Spaces</strong> to categorize your collections. In the left pane's "Spaces" tab, you can create different workspaces like "Personal," "Work," or "Studies." Then, using "Manage spaces" in the ⋯ menu of a collection, you can link it to one or more spaces, allowing you to easily filter your view.</p>
         
         <div class="pro-tip">
             <h4>Pro Tip: Quick-Link Collections to Spaces</h4>
@@ -213,14 +211,9 @@
                 <li><strong>Name (A-Z / Z-A):</strong> Alphabetical sorting.</li>
                 <li><strong>Last modified (newest/oldest first):</strong> Sort by recent activity.</li>
             </ul>
-            <p><strong>Note:</strong> When using automatic sorting (not "User defined"), drag-and-drop reordering and move up/down buttons are disabled to maintain sort consistency.</p>
+            <p><strong>Note:</strong> When using automatic sorting (not "User defined"), drag-and-drop reordering and "Move up" and "Move down" are disabled to maintain sort consistency.</p>
         </div>
         
-        <div class="pro-tip">
-            <h4>Pro Tip: Understanding Manual Sorting in Spaces</h4>
-            <p>When you sort collections with the up/down arrows (in "User defined" sort mode), the sorting is always applied to the master list in the "Everything" space. If you are in a filtered Space (e.g., "Work"), you might have to click an arrow multiple times to see the collection move. This is because the collection is moving past other items in the master list that are not visible in your current view.</p>
-        </div>
-
         <h3>Tab and Window Management</h3>
         <h4>Overview</h4>
         <p>The right pane displays all your open tabs and windows in real-time. This gives you an excellent overview and a powerful way to clean up your tabs.</p>
@@ -321,7 +314,7 @@
             <li><strong>Click "Choose Subfolder":</strong> This opens a dialog where you can specify a custom folder name.</li>
             <li><strong>Enter Folder Name:</strong> For example, "TheTabNinja" or "MyBackups".</li>
             <li><strong>Confirm:</strong> All future backups will be saved to <code>Downloads/YourFolderName/</code>.</li>
-            <li><strong>Find Your Backups:</strong> Click "Open Folder" to get instructions on locating your backup files.</li>
+            <li><strong>Find Your Backups:</strong> Click "Open Folder" to open your Downloads folder.</li>
         </ol>
         
         <h3>Manual Backup</h3>
@@ -385,7 +378,7 @@
         <ul>
             <li><strong>Check Downloads Folder:</strong> Look in your browser's default Downloads directory</li>
             <li><strong>Check Subfolder:</strong> If you set a custom folder, look in <code>Downloads/YourFolderName/</code></li>
-            <li><strong>Use "Open Folder" Button:</strong> Click this for specific instructions on your backup location</li>
+            <li><strong>Use "Open Folder" Button:</strong> Click this to open your Downloads folder</li>
         </ul>
         
         <h4>Backup File Too Large</h4>
@@ -410,7 +403,7 @@
             <li><strong>Situation:</strong> You have 25 tabs open after a research session on a topic.</li>
             <li><strong>Save the Session:</strong> In the right pane, find the Chrome window containing your session. Click the window's title, drag it to the middle of the screen, and release.</li>
             <li><strong>Name and Clean Up:</strong> TheTab.Ninja creates a new collection with all 25 tabs. Rename it to "Research - Quantum Computing." If you have "Close Chrome tabs when saved" active, all tabs will close automatically. Otherwise, you can close them manually.</li>
-            <li><strong>Resume Your Work:</strong> The next day, find your collection and click the rocket icon (🚀). All 25 tabs will open neatly in their own tab group, and you can pick up where you left off.</li>
+            <li><strong>Resume Your Work:</strong> The next day, find your collection and choose "Open as tab group" in its ⋯ menu. All 25 tabs will open neatly in their own tab group, and you can pick up where you left off.</li>
         </ol>
 
         <h2>6. Frequently Asked Questions (FAQ) & Troubleshooting</h2>
@@ -437,7 +430,7 @@
         <p><strong>Solution:</strong> First, ensure that backup frequency is not set to "Disabled" in Settings > Data Management. Check that Chrome has permission to access your Downloads folder. Try creating a manual backup using "Create Backup Now" to test the system. If backups still don't work, your Chrome may be blocking the Downloads API - check your browser's download permissions.</p>
         
         <h3>8. I can't find my backup files. Where are they stored?</h3>
-        <p><strong>Solution:</strong> Backup files are saved to your browser's Downloads folder by default. If you set a custom subfolder, look in <code>Downloads/YourFolderName/</code>. Use the "Open Folder" button in Settings > Data Management for specific instructions on your backup location. The files are named with timestamps like <code>tabninja-backup-2024-01-15-14-30-00.json</code>.</p>
+        <p><strong>Solution:</strong> Backup files are saved to your browser's Downloads folder by default. If you set a custom subfolder, look in <code>Downloads/YourFolderName/</code>. The "Open Folder" button in Settings > Data &amp; Backup opens your Downloads folder. The files are named with timestamps like <code>tabninja-backup-2024-01-15-14-30-00.json</code>.</p>
         
         <h3>9. How do I restore my data from a backup file?</h3>
         <p><strong>Solution:</strong> Go to Settings > Data Management > Import Data. Click "Import Tab Collections" and select your backup JSON file. After you confirm, this will restore all the collections and spaces from the backup. <strong>Warning:</strong> This will overwrite your current collections, so make sure you have a recent backup first!</p>
