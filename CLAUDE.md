@@ -286,7 +286,6 @@ The extension includes powerful search with special operators:
 
 Required Chrome permissions:
 - `tabs` - Tab management and reading tab information
-- `windows` - Window management for tab grouping
 - `tabGroups` - Creating and managing tab groups
 - `downloads` - Creating backup files in Downloads directory
 - Host permissions for favicon fetching and GitHub API

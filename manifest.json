@@ -13,15 +13,7 @@
 
     "default_icon": {
       "128": "assets/light-128.png"
-    },
-
-    "theme_icons": [
-      {
-        "light": "assets/light-128.png",
-        "dark": "assets/dark-128.png",
-        "size": 128
-      }
-    ]
+    }
   },
 
   "chrome_url_overrides": {
@@ -34,7 +26,6 @@
 
   "permissions": [
     "tabs",
-    "windows",
     "tabGroups",
     "downloads"
   ],
@@ -42,8 +33,5 @@
     "https://www.google.com/*",
     "https://*.gstatic.com/*",
     "https://api.github.com/*"
-  ],
-  "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
-  }
+  ]
 }

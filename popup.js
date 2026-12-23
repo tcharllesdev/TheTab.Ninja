@@ -16,8 +16,6 @@ document.addEventListener("DOMContentLoaded", () => {
     homeContextCard: document.getElementById("homeContextCard"),
     homeStats: document.getElementById("homeStats"),
     pickerSection: document.getElementById("pickerSection"),
-    popupBreadcrumbSpace: document.getElementById("popupBreadcrumbSpace"),
-    popupBreadcrumbCollection: document.getElementById("popupBreadcrumbCollection"),
     collectionSearchInput: document.getElementById("collectionSearchInput"),
     clearSearchBtn: document.getElementById("clearSearchBtn"),
     collectionsList: document.getElementById("collectionsList"),
@@ -436,35 +434,23 @@ document.addEventListener("DOMContentLoaded", () => {
     if (focusedEntry && focusedEntry.type === "create") {
       els.saveTabButton.disabled = false;
       els.saveBtnText.textContent = `Create & save to "${focusedEntry.name}"`;
-      if (els.popupBreadcrumbSpace) els.popupBreadcrumbSpace.textContent = activeSpace;
-      if (els.popupBreadcrumbCollection) els.popupBreadcrumbCollection.textContent = `${focusedEntry.name} (new)`;
       return;
     }
 
     if (selected) {
       els.saveTabButton.disabled = false;
       els.saveBtnText.textContent = `Save to "${selected.name || "Unnamed"}"`;
-      const spaces = Array.isArray(selected.spaces) && selected.spaces.length > 0
-        ? selected.spaces
-        : ["Bookmarks"];
-      const primarySpace = spaces.includes(activeSpace) ? activeSpace : spaces[0];
-      if (els.popupBreadcrumbSpace) els.popupBreadcrumbSpace.textContent = primarySpace;
-      if (els.popupBreadcrumbCollection) els.popupBreadcrumbCollection.textContent = selected.name || "Unnamed";
       return;
     }
 
     if (query.length > 0) {
       els.saveTabButton.disabled = false;
       els.saveBtnText.textContent = `Create & save to "${query}"`;
-      if (els.popupBreadcrumbSpace) els.popupBreadcrumbSpace.textContent = activeSpace;
-      if (els.popupBreadcrumbCollection) els.popupBreadcrumbCollection.textContent = `${query} (new)`;
       return;
     }
 
     els.saveTabButton.disabled = true;
     els.saveBtnText.textContent = "Select or create a collection";
-    if (els.popupBreadcrumbSpace) els.popupBreadcrumbSpace.textContent = activeSpace;
-    if (els.popupBreadcrumbCollection) els.popupBreadcrumbCollection.textContent = "Select collection…";
   }
 
   function handlePrimarySave() {

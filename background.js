@@ -1,5 +1,4 @@
 console.log('Background service worker starting...');
-//chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "fetchFromGitHub") {
     handleGitHubFetch(message.config).then(sendResponse).catch(error => {

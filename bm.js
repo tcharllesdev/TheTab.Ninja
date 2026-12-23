@@ -394,27 +394,6 @@ function setBackground(imageName, type = "predefined") {
 // Ensure it's also available on window for consistency
 window.setBackground = setBackground;
 
-/*document.addEventListener('DOMContentLoaded', () => {
-    const backgroundSelect = document.getElementById('backgroundSelect');
-    const savedBackground = localStorage.getItem('backgroundImage');
-
-    if (savedBackground && backgroundSelect) {
-        backgroundSelect.value = savedBackground;
-        setBackground(savedBackground);
-    }
-
-    backgroundSelect.addEventListener('change', (event) => {
-        const selectedBackground = event.target.value;
-        setBackground(selectedBackground);
-        localStorage.setItem('backgroundImage', selectedBackground);
-    });
-
-    const manifestData = chrome.runtime.getManifest();
-    const version = manifestData.version;
-    const versionDisplay = document.getElementById('versionDisplay');
-    versionDisplay.textContent = `Version: ${version}`;
-});*/
-
 window.addEventListener("storage", (event) => {
   if (event.key === "bookmarkManagerData") {
     // Another tab changed something: show it here too
@@ -1169,27 +1148,6 @@ function mergeSpaces(localSpaces, remoteSpaces) {
   }
 
   return mergedSpaces;
-}
-
-function mergeProperty(current, incoming) {
-  return current === incoming ? current : current || incoming;
-}
-
-// Hjälpfunktion för att hämta senaste bookmark-versionen
-function getLatestBookmark(local, remote) {
-  if (!local) return remote?.deleted ? null : remote;
-  if (!remote) return local?.deleted ? null : local;
-
-  // Prioritera icke-raderade versioner ENDAST om de är nyare
-  if (local.deleted && !remote.deleted) {
-    return local.lastModified > remote.lastModified ? local : remote;
-  }
-  if (!local.deleted && remote.deleted) {
-    return remote.lastModified > local.lastModified ? remote : local;
-  }
-
-  // Annars välj senaste versionen
-  return local.lastModified > remote.lastModified ? local : remote;
 }
 
 // Hjälpfunktion för att generera unika ID:n
@@ -2334,16 +2292,6 @@ function launchAllTabs(collectionId) {
   }
 }
 
-function createButton(className, text, tooltipText) {
-  const button = document.createElement("button");
-  button.className = `collection-button ${className}`;
-  button.textContent = text;
-  if (tooltipText) {
-    button.title = tooltipText;
-  }
-  return button;
-}
-
 async function fetchAllTabs(collectionId) {
   try {
     chrome.runtime.sendMessage({ action: "getTabs" }, (response) => {
@@ -2489,54 +2437,6 @@ function createBookmarkElement(bookmark, collectionId) {
   return bookmarkElement;
 }
 
-function findFavicon(url, callback) {
-  // Se till att URL:en inte har en avslutande snedstreck
-  const baseUrl = url.replace(/\/$/, "");
-
-  // Definiera potentiella favicon-sökvägar
-  const potentialFavicons = [
-    `${baseUrl}/favicon.ico`,
-    `${baseUrl}/favicon.png`,
-    `${baseUrl}/favicon.gif`,
-    `${baseUrl}/favicon.jpg`,
-    `${baseUrl}/favicon.svg`,
-    `${baseUrl}/apple-touch-icon.png`, // För Apple-enheter
-    `${baseUrl}/android-chrome-192x192.png`, // För Android-enheter
-    `${baseUrl}/mstile-150x150.png`, // För Windows Tiles
-  ];
-
-  let found = false;
-
-  // Funktion för att testa nästa favicon-URL
-  function testNext() {
-    if (potentialFavicons.length === 0) {
-      callback(null); // Ingen favicon hittades
-      return;
-    }
-
-    const faviconUrl = potentialFavicons.shift();
-    const img = new Image();
-
-    img.onload = function () {
-      if (!found) {
-        found = true;
-        callback(faviconUrl); // Favicon hittad
-      }
-    };
-
-    img.onerror = function () {
-      if (!found) {
-        testNext(); // Testa nästa URL
-      }
-    };
-
-    img.src = faviconUrl;
-  }
-
-  // Starta testprocessen
-  testNext();
-}
-
 function getFavicon(url) {
   const extensionId = extId; // Ersätt med ditt extension-ID
   return new Promise((resolve, reject) => {
@@ -2568,58 +2468,6 @@ function getFavicon(url) {
   });
 }
 
-function getFavicon_old2(cardUrl) {
-  try {
-    findFavicon(cardUrl, function (faviconUrl) {
-      if (faviconUrl) {
-        return faviconUrl;
-      } else {
-        console.log("Ingen favicon hittades i submapp vi försöker igen.");
-        const url = new URL(cardUrl);
-
-        // Construct base URL for the website
-        const baseUrl = url.protocol + "//" + url.hostname;
-        findFavicon(baseUrl, function (faviconUrl) {
-          if (faviconUrl) {
-            return faviconUrl;
-          } else {
-            console.log("Ingen favicon hittades för den angivna URL:en.");
-            console.log(
-              `https://www.google.com/s2/favicons?domain=${cardUrl}&sz=32`,
-            );
-            return `https://www.google.com/s2/favicons?domain=${cardUrl}&sz=32`;
-          }
-        });
-      }
-    });
-
-    // Parse the given URL
-    const url = new URL(cardUrl);
-
-    // Construct base URL for the website
-    const baseUrl = url.protocol + "//" + url.hostname;
-    console.log("Base URL:", baseUrl);
-    // Return the assumed favicon location
-    return baseUrl + "/favicon.ico";
-  } catch (error) {
-    console.error("Invalid URL provided:", cardUrl);
-    return `https://www.google.com/s2/favicons?domain=${cardUrl}&sz=32`;
-  }
-}
-
-async function getFaviconOld(url) {
-  try {
-    const domain = new URL(url).hostname;
-    const faviconUrl = `https://www.google.com/s2/favicons?domain=${domain}&sz=32`;
-    const response = await fetch(faviconUrl);
-    if (response.ok) {
-      return faviconUrl;
-    }
-  } catch (error) {
-    console.error("Error fetching favicon:", error);
-  }
-  return "default-icon.png";
-}
 // Helper function to enrich a single bookmark
 function enrichBookmark(bookmark) {
   return {
@@ -2672,13 +2520,6 @@ function enrichSpace(space) {
     // install would bring back one that was deleted on another computer.
     lastModified: Number(space.lastModified) || 0,
   };
-}
-
-function formatDate(date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0"); // Månader är 0-indexerade
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
 }
 
 // Uppdaterad funktion för att lägga till en ny samling
@@ -4072,50 +3913,14 @@ function createChromeTabElement(tab, windowId) {
 
   // Skicka ett meddelande till background.js vid klick
   tabDiv.addEventListener("click", () => {
-    //if (!draggedItem) {
     chrome.runtime.sendMessage({
       action: "switchToTab",
       tabId: tab.id,
       windowId: windowId,
     });
-    //}
   });
 
   return tabDiv;
-}
-
-// Funktion för att visa reservinnehåll
-function displayFallbackContent(contentDiv) {
-  const fallbackDiv = document.createElement("div");
-  fallbackDiv.className = "window is-open";
-  fallbackDiv.innerHTML = `
-        <div class="window-box">
-            <h2 class="window-title">Chrome Tabs Not Available</h2>
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down-icon lucide-chevron-down toggle-window"><path d="m6 9 6 6 6-6"></path></svg>
-        </div>
-        <div class="tabs-wrapper">
-          <div class="tabs-list">
-              <div class="tab" draggable="true">
-                  <img src="https://www.google.com/chrome/static/images/chrome-logo.svg" alt="Chrome Web Store" width="16" height="16">
-                  <span class="tab-title" title="https://chromewebstore.google.com/category/extensions?utm_source=ext_app_menu">Install the TheTab.Ninja extension for tab-info</span>
-              </div>
-          </div>
-        </div>
-    `;
-
-  fallbackDiv.querySelector(".tab").addEventListener("dragstart", (e) => {
-    draggedItem = {
-      type: "chromeTab",
-      data: {
-        title: "Install the TheTab.Ninja extension for tab-info",
-        url: "https://chromewebstore.google.com/category/extensions?utm_source=ext_app_menu",
-        icon: "https://www.google.com/chrome/static/images/chrome-logo.svg",
-      },
-    };
-    e.dataTransfer.setData("text/plain", "chromeTab");
-  });
-
-  contentDiv.appendChild(fallbackDiv);
 }
 
 // Updates the list when a tab changes, and only while this page can be seen
@@ -4281,8 +4086,6 @@ async function fetchChromeTabs() {
 
             const groupTitle = document.createElement("div");
             groupTitle.className = "group-title";
-            //groupTitle.textContent = groupInfo && groupInfo.title ? groupInfo.title : 'Tab Group';
-            //groupContainer.draggable = true;
             groupHeader.appendChild(groupTitle);
             groupContainer.appendChild(groupHeader);
 
@@ -4452,29 +4255,6 @@ document
   .getElementById("importTobyFile")
   .addEventListener("change", importTobyBookmarks);
 
-/*function setupGlobalDragListeners() {
-    document.addEventListener('dragstart', (e) => {
-        console.log('Global dragstart event:', e.target);
-    }, true);
-
-    document.addEventListener('dragend', (e) => {
-        console.log('Global dragend event:', e.target);
-        if (!draggedItem) {
-            console.warn('draggedItem was null at dragend');
-        }
-    }, true);
-
-    document.addEventListener('drop', (e) => {
-        console.log('Global drop event:', e.target);
-        if (!draggedItem) {
-            console.warn('draggedItem was null at drop');
-        }
-    }, true);
-}
-
-// Anropa denna funktion när sidan laddas
-document.addEventListener('DOMContentLoaded', setupGlobalDragListeners);
-*/
 // Funktion för att lägga till drag-and-drop lyssnare på samlingar
 function addCollectionDragListeners(collectionElement) {
   const dragHandle = collectionElement.querySelector(".drag-handle");
@@ -5063,19 +4843,14 @@ function initializeFooterButtons() {
     });
   }
 
-  // Settings Tab Navigation & Live Breadcrumb
+  // Settings Tab Navigation
   if (settingsModal) {
     const settingsTabs = settingsModal.querySelectorAll(".settings-tab");
     const settingsPanels = settingsModal.querySelectorAll(".settings-panel");
-    const breadcrumbCurrent = document.getElementById(
-      "settingsBreadcrumbCurrent",
-    );
 
     settingsTabs.forEach((tab) => {
       tab.addEventListener("click", () => {
         const targetTab = tab.dataset.settingsTab;
-        const targetLabel =
-          tab.dataset.settingsLabel || tab.textContent.trim();
 
         settingsTabs.forEach((t) => {
           const isActive = t === tab;
@@ -5089,10 +4864,6 @@ function initializeFooterButtons() {
             panel.dataset.settingsPanel === targetTab,
           );
         });
-
-        if (breadcrumbCurrent) {
-          breadcrumbCurrent.textContent = targetLabel;
-        }
       });
     });
   }
@@ -5253,11 +5024,6 @@ supportButton.addEventListener("mouseenter", function (e) {
 supportButton.addEventListener("mouseleave", function () {
   clearTimeout(confettiTimeout);
 });
-
-// Add activeLeftTab to the data structure
-// if (!bookmarkManagerData.activeLeftTab) {
-//   bookmarkManagerData.activeLeftTab = "spaces";
-// }
 
 // Spaces Management Functions
 function renderSpaces() {
@@ -5552,13 +5318,6 @@ function initializeSpaces() {
 
 // Collection to Space Drag & Drop Functions
 function showSpaceDropZones() {
-  // Check if spaces-tab exists (it was removed in refactor, so we can just check if we are in a state where drag is allowed)
-  // For now, always allow showing drop zones if we have space items
-  // const spacesTab = document.getElementById("spaces-tab");
-  // if (!spacesTab || !spacesTab.classList.contains("active")) {
-  //   return; // Visa bara drop-zones om spaces-fliken är aktiv
-  // }
-
   console.log("Showing space drop zones"); // Debug log
 
   const spaceItems = document.querySelectorAll(".space-item");
@@ -6111,18 +5870,4 @@ function getActiveZenSearchBox() {
     // User is on initial zen screen, use zen search box
     return document.getElementById("zenSearchBox");
   }
-}
-
-// Helper function to clear search and maintain focus
-function clearZenSearch() {
-  const searchBox = getActiveZenSearchBox();
-  if (searchBox) {
-    searchBox.value = "";
-    searchBox.focus();
-    // Trigger input event to clear filters
-    searchBox.dispatchEvent(new Event("input", { bubbles: true }));
-  }
-
-  // Remove searching class
-  document.body.classList.remove("searching");
 }

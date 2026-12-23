@@ -1399,10 +1399,6 @@ body.has-wallpaper .collection::after {
   flex-shrink: 0;
 }
 
-.settings-breadcrumb {
-  margin-bottom: 12px;
-}
-
 .settings-tabs {
   display: flex;
   gap: 6px;
